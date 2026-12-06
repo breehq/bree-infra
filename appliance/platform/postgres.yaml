@@ -1,0 +1,16 @@
+# The appliance's Postgres (ADR 0029): one CloudNativePG instance. Its owner
+# role is the core's, which row-level security applies to (ADR 0009).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: bree-postgres
+  namespace: bree-system
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  storage:
+    size: 20Gi
+  bootstrap:
+    initdb:
+      database: bree
+      owner: bree

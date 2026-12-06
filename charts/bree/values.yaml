@@ -1,0 +1,86 @@
+# Bree's package. The platform hands it what it needs (ADR 0029): a database,
+# a registry, the install's keys and its public URLs. Nothing here names a
+# cloud's own service.
+
+images:
+  core: ghcr.io/breehq/bree-core:main
+  egress: ghcr.io/breehq/bree-egress:main
+  builder: ghcr.io/breehq/bree-builder:main
+  executor: ghcr.io/breehq/bree-executor:main
+  sandbox: ghcr.io/breehq/bree-sandbox:main
+  agent: ghcr.io/breehq/bree-agent:main
+  worker: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0
+  pullPolicy: IfNotPresent
+
+# Where people and providers reach the install.
+publicUrl: https://bree.example.com
+webhookUrl: https://hooks.bree.example.com
+
+# The way in from the internet: the public URL's host to the API and the web,
+# the webhook URL's host to the webhook listener. TLS ends here.
+ingress:
+  enabled: true
+  className: ""
+  # A Secret with the certificate for both hosts; empty when the platform terminates TLS itself.
+  tlsSecret: ""
+  annotations: {}
+
+# The namespace this installs into must carry ate.dev/api-access=true, which
+# Substrate's network policy requires of what calls its API.
+
+# Secrets the platform creates before installing; each names a Secret in this namespace.
+secrets:
+  # DATABASE_URL: the core's database, as a role subject to row-level security.
+  database: bree-database
+  # SECRET_KEY_BASE, and RELEASE_COOKIE for the core's nodes.
+  web: bree-web
+  # key: the install key that wraps organizations' data keys (ADR 0012).
+  installKey: bree-install-key
+  # key.pem: the Ed25519 key the core signs runner requests with.
+  signingKey: bree-signing-key
+  # ca.pem, node.pem, node.key: distribution between core nodes over TLS (ADR 0028).
+  distTls: bree-dist-tls
+
+# Signing in with GitHub (ADR 0011): an OAuth client of the install's GitHub
+# App or an OAuth app, its secret in a Secret under the key client-secret.
+signIn:
+  github:
+    clientId: ""
+    secret: bree-github-sign-in
+
+# The Ed25519 public half of the signing key, which sandboxes check requests with.
+signingPublicKey: ""
+
+core:
+  replicas: 2
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 2Gi}
+  # Above the drain's own limit (20 minutes): see the core's docs/deploying.md.
+  terminationGracePeriodSeconds: 1500
+  evictionWaitSeconds: ""
+
+gateways:
+  replicas: 2
+
+# Environment images: the builder pushes them, Substrate's atelet pulls them.
+registry:
+  pushPrefix: bree-registry.bree-system.svc:5000
+  pullPrefix: localhost:5000
+  insecure: true
+  # A kubernetes.io/dockerconfigjson Secret for the registry; empty for one that takes no credentials.
+  secret: ""
+
+builder:
+  storage: 20Gi
+  executors: 2
+  registryQuota: 50Gi
+
+sandboxes:
+  namespace: bree-sandboxes
+  workers: 2
+  workerResources:
+    requests: {cpu: 500m, memory: 4Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  cpuMillicores: 2000
+  memoryBytes: 2147483648

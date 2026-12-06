@@ -1,0 +1,6 @@
+apiVersion: v2
+name: bree
+description: Bree's services on a cluster that runs Agent Substrate (ADR 0029)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

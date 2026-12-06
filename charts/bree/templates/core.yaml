@@ -1,0 +1,239 @@
+{{- define "bree.coreEnv" -}}
+- {name: PORT, value: "4100"}
+- {name: BREE_WEBHOOK_PORT, value: "4101"}
+- {name: BREE_PUBLIC_URL, value: {{ .Values.publicUrl | quote }}}
+- {name: PHX_HOST, value: {{ (urlParse .Values.publicUrl).host | splitList ":" | first | quote }}}
+- {name: BREE_WEBHOOK_URL, value: {{ .Values.webhookUrl | quote }}}
+- {name: BREE_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+- name: DATABASE_URL
+  valueFrom: {secretKeyRef: {name: {{ .Values.secrets.database }}, key: DATABASE_URL}}
+- name: SECRET_KEY_BASE
+  valueFrom: {secretKeyRef: {name: {{ .Values.secrets.web }}, key: SECRET_KEY_BASE}}
+# A release's own cookie is in its image, which is public.
+- name: RELEASE_COOKIE
+  valueFrom: {secretKeyRef: {name: {{ .Values.secrets.web }}, key: RELEASE_COOKIE}}
+- {name: BREE_INSTALL_KEY_FILE, value: /run/bree/install-key/key}
+- {name: BREE_SIGNING_KEY_FILE, value: /run/bree/signing-key/key.pem}
+- {name: BREE_SANDBOX_SPEC_FILE, value: /etc/bree/sandbox/spec.json}
+- {name: BREE_BUILDER_URL, value: "http://bree-builder.{{ include "bree.svc" . }}:8080"}
+- {name: BREE_TOOL_GATEWAY_URL, value: "{{ include "bree.coreUrl" . }}/mcp"}
+- {name: BREE_GIT_GATEWAY_URL, value: "http://bree-gitgw.{{ include "bree.svc" . }}"}
+- {name: BREE_SUBSTRATE_ENDPOINT, value: "api.ate-system.svc:443"}
+- {name: BREE_SUBSTRATE_CA_FILE, value: /run/servicedns.podcert.ate.dev/trust-bundle.pem}
+- {name: BREE_SUBSTRATE_TOKEN_FILE, value: /run/ateapi/token}
+- {name: BREE_ACTOR_JWT_CA_FILE, value: /run/servicedns.podcert.ate.dev/trust-bundle.pem}
+{{- with .Values.signIn.github.clientId }}
+- {name: BREE_GITHUB_CLIENT_ID, value: {{ . | quote }}}
+- {name: BREE_GITHUB_CLIENT_SECRET_FILE, value: /run/bree/github-sign-in/client-secret}
+{{- end }}
+{{- with .Values.core.evictionWaitSeconds }}
+- {name: BREE_EVICTION_WAIT_SECONDS, value: {{ . | quote }}}
+{{- end }}
+{{- end -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: bree-core, namespace: {{ .Release.Namespace }}}
+---
+# The core checks the gateways' tokens with TokenReviews.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: bree-core-token-review-{{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:auth-delegator}
+subjects: [{kind: ServiceAccount, name: bree-core, namespace: {{ .Release.Namespace }}}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: bree-sandbox-spec, namespace: {{ .Release.Namespace }}}
+data:
+  spec.json: |
+    {{- include "bree.sandboxSpec" . | fromYaml | toJson | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bree-core
+  namespace: {{ .Release.Namespace }}
+  labels: {app: bree-core}
+spec:
+  replicas: {{ .Values.core.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: bree-core}
+  template:
+    metadata:
+      labels: {app: bree-core}
+      annotations:
+        checksum/sandbox-spec: {{ include "bree.sandboxSpec" . | sha256sum }}
+    spec:
+      serviceAccountName: bree-core
+      terminationGracePeriodSeconds: {{ .Values.core.terminationGracePeriodSeconds }}
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels: {app: bree-core}
+      securityContext:
+        {{- include "bree.securePod" . | nindent 8 }}
+      containers:
+      - name: core
+        image: {{ .Values.images.core }}
+        imagePullPolicy: {{ .Values.images.pullPolicy }}
+        env:
+        {{- include "bree.coreEnv" . | nindent 8 }}
+        - {name: BREE_CLUSTER_QUERY, value: "bree-core-nodes.{{ include "bree.svc" . }}"}
+        - name: BREE_NODE_ADDRESS
+          valueFrom: {fieldRef: {fieldPath: status.podIP}}
+        - {name: BREE_DIST_CERT_FILE, value: /run/bree/dist-tls/node.pem}
+        - {name: BREE_DIST_KEY_FILE, value: /run/bree/dist-tls/node.key}
+        - {name: BREE_DIST_CA_FILE, value: /run/bree/dist-tls/ca.pem}
+        - {name: RELEASE_TMP, value: /tmp}
+        ports:
+        - {name: http, containerPort: 4100}
+        - {name: webhooks, containerPort: 4101}
+        - {name: dist, containerPort: 9100}
+        readinessProbe:
+          httpGet: {path: /readyz, port: http}
+          periodSeconds: 3
+          failureThreshold: 1
+        livenessProbe:
+          httpGet: {path: /livez, port: http}
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          {{- toYaml .Values.core.resources | nindent 10 }}
+        securityContext:
+          {{- include "bree.secureContainer" . | nindent 10 }}
+        volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+        - {name: install-key, mountPath: /run/bree/install-key, readOnly: true}
+        - {name: signing-key, mountPath: /run/bree/signing-key, readOnly: true}
+        - {name: dist-tls, mountPath: /run/bree/dist-tls, readOnly: true}
+        - {name: sandbox-spec, mountPath: /etc/bree/sandbox, readOnly: true}
+        - {name: servicedns, mountPath: /run/servicedns.podcert.ate.dev, readOnly: true}
+        - {name: ateapi, mountPath: /run/ateapi, readOnly: true}
+        {{- if .Values.signIn.github.clientId }}
+        - {name: github-sign-in, mountPath: /run/bree/github-sign-in, readOnly: true}
+        {{- end }}
+      # Runners are reached through Substrate's router with this pod's identity (bree-egress's bree-router-bridge).
+      - name: router-bridge
+        image: {{ .Values.images.egress }}
+        imagePullPolicy: {{ .Values.images.pullPolicy }}
+        command: ["/bree-router-bridge"]
+        resources:
+          requests: {cpu: 50m, memory: 32Mi}
+          limits: {memory: 128Mi}
+        securityContext:
+          {{- include "bree.secureContainer" . | nindent 10 }}
+        volumeMounts:
+        - {name: servicedns, mountPath: /run/servicedns.podcert.ate.dev, readOnly: true}
+        - {name: podidentity, mountPath: /run/podidentity.podcert.ate.dev, readOnly: true}
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: install-key
+        secret: {secretName: {{ .Values.secrets.installKey }}, defaultMode: 0440}
+      - name: signing-key
+        secret: {secretName: {{ .Values.secrets.signingKey }}, defaultMode: 0440}
+      - name: dist-tls
+        secret: {secretName: {{ .Values.secrets.distTls }}, defaultMode: 0440}
+      - name: sandbox-spec
+        configMap: {name: bree-sandbox-spec}
+      {{- if .Values.signIn.github.clientId }}
+      - name: github-sign-in
+        secret: {secretName: {{ .Values.signIn.github.secret }}, defaultMode: 0440}
+      {{- end }}
+      - name: servicedns
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels: {podcert.ate.dev/canarying: live}
+              path: trust-bundle.pem
+      - name: podidentity
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+      # Substrate's control API takes this pod's service-account token.
+      - name: ateapi
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: api.ate-system.svc
+              expirationSeconds: 3600
+              path: token
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: bree-core, namespace: {{ .Release.Namespace }}}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: bree-core}
+---
+# The API, MCP and the internal endpoints the gateways call.
+apiVersion: v1
+kind: Service
+metadata: {name: bree-core, namespace: {{ .Release.Namespace }}}
+spec:
+  selector: {app: bree-core}
+  ports:
+  - {name: http, port: 80, targetPort: http}
+---
+# The webhook listener, the one part meant to face the internet (ADR 0017).
+apiVersion: v1
+kind: Service
+metadata: {name: bree-core-webhooks, namespace: {{ .Release.Namespace }}}
+spec:
+  selector: {app: bree-core}
+  ports:
+  - {name: http, port: 80, targetPort: webhooks}
+---
+# Every core node's address, ready or not, for clustering (ADR 0028).
+apiVersion: v1
+kind: Service
+metadata: {name: bree-core-nodes, namespace: {{ .Release.Namespace }}}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: bree-core}
+  ports:
+  - {name: dist, port: 9100, targetPort: dist}
+---
+# Migrations run once, before the rollout: a migration only adds (see the core's docs/deploying.md).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bree-migrate-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        {{- include "bree.securePod" . | nindent 8 }}
+      containers:
+      - name: migrate
+        image: {{ .Values.images.core }}
+        imagePullPolicy: {{ .Values.images.pullPolicy }}
+        command: ["/app/bin/bree", "eval", "Bree.Release.migrate()"]
+        env:
+        {{- include "bree.coreEnv" . | nindent 8 }}
+        - {name: RELEASE_TMP, value: /tmp}
+        securityContext:
+          {{- include "bree.secureContainer" . | nindent 10 }}
+        volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: tmp
+        emptyDir: {}

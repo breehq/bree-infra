@@ -1,0 +1,60 @@
+{{- define "bree.sandboxSpec" -}}
+# The install's sandbox spec (ADR 0012): the core gives each organization an
+# actor template from it, in the organization's own atespace.
+workerSelector:
+  matchLabels:
+    workload: bree-sandbox-gvisor
+containers:
+- name: sandbox
+  image: {{ .Values.images.sandbox }}
+  env:
+  - name: BREE_CORE_PUBLIC_KEY
+    value: {{ required "signingPublicKey is required" .Values.signingPublicKey | quote }}
+  securityContext:
+    capabilities:
+      add: ["NET_BIND_SERVICE"]
+  volumeMounts:
+  - name: system-info
+    mountPath: /run/ate
+  wakeupProbe:
+    httpGet:
+      path: /healthz
+      port: 80
+    timeoutSeconds: 120
+volumes:
+- name: system-info
+  systemInfo:
+    dataSources:
+    - actorMetadata:
+        items:
+        - {field: ACTOR_METADATA_FIELD_ATESPACE, path: actor/atespace}
+        - {field: ACTOR_METADATA_FIELD_NAME, path: actor/name}
+    - trustBundle:
+        names: [egress-mitm.ate.dev, system-roots.ate.dev]
+        path: trust-bundle.pem
+resources:
+  limits:
+    cpuMillicores: {{ .Values.sandboxes.cpuMillicores }}
+    memoryBytes: {{ .Values.sandboxes.memoryBytes }}
+snapshotConfig:
+  preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+{{- end -}}
+apiVersion: v1
+kind: Namespace
+metadata: {name: {{ .Values.sandboxes.namespace }}}
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: bree-sandbox-gvisor
+  namespace: {{ .Values.sandboxes.namespace }}
+  labels: {workload: bree-sandbox-gvisor}
+spec:
+  replicas: {{ .Values.sandboxes.workers }}
+  sandboxClasses:
+  - name: gvisor
+    configRef: {name: gvisor-default}
+  workerImage: {{ .Values.images.worker }}
+  template:
+    resources:
+      {{- toYaml .Values.sandboxes.workerResources | nindent 6 }}

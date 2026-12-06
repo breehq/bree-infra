@@ -1,0 +1,46 @@
+{{- if .Values.ingress.enabled }}
+{{- $public := (urlParse .Values.publicUrl).host | splitList ":" | first }}
+{{- $hooks := (urlParse .Values.webhookUrl).host | splitList ":" | first }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bree
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tlsSecret }}
+  tls:
+  - hosts: [{{ $public | quote }}{{ if ne $hooks $public }}, {{ $hooks | quote }}{{ end }}]
+    secretName: {{ . }}
+  {{- end }}
+  rules:
+  {{- if ne $hooks $public }}
+  - host: {{ $hooks | quote }}
+    http:
+      paths:
+      - path: /webhooks
+        pathType: Prefix
+        backend: {service: {name: bree-core-webhooks, port: {name: http}}}
+  {{- end }}
+  - host: {{ $public | quote }}
+    http:
+      paths:
+      {{- if eq $hooks $public }}
+      - path: /webhooks
+        pathType: Prefix
+        backend: {service: {name: bree-core-webhooks, port: {name: http}}}
+      {{- end }}
+      # The gateways' endpoints stay inside the cluster: the webhook listener answers 404.
+      - path: /internal
+        pathType: Prefix
+        backend: {service: {name: bree-core-webhooks, port: {name: http}}}
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: bree-core, port: {name: http}}}
+{{- end }}

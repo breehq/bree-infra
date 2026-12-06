@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bree-probe
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: probe-gvisor
+  namespace: bree-probe
+  labels:
+    workload: probe-gvisor
+spec:
+  replicas: 1
+  sandboxClasses:
+  - name: gvisor
+    configRef:
+      name: gvisor-default
+  workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:v1.0.0
+  template:
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {cpu: "1", memory: 1Gi}

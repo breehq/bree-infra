@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# The appliance on this machine: k3s in Docker (k3d) running a whole Bree install (ADR 0029).
+# Disposable: down deletes it and its data, up builds it again.
+#   appliance up      create the cluster and install the platform and Bree
+#   appliance down    delete the cluster and its data
+#   appliance status  what's running
+#   appliance probe   run a test actor and time its suspend and resume
+#   appliance setup-code  issue the code that makes its first user an admin
+#
+# Images: BREE_IMAGES=local (the default) builds Bree's images from the checkouts
+# beside this one (BREE_SOURCE, by default the home repo this repo sits in);
+# BREE_IMAGES=release uses the images release.yaml pins.
+#
+# Signing in takes a GitHub OAuth client: BREE_GITHUB_CLIENT_ID, with its secret
+# in BREE_GITHUB_CLIENT_SECRET (callback http://localhost:8480/auth/github/callback).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+CACHE="$ROOT/.cache"
+NAME="${BREE_APPLIANCE_NAME:-bree-appliance}"
+CONTEXT="k3d-$NAME"
+PORT="${BREE_APPLIANCE_PORT:-8480}"
+IMAGES="${BREE_IMAGES:-local}"
+SOURCE="${BREE_SOURCE:-$(cd "$ROOT/.." && pwd)}"
+NS=bree-system
+
+say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+need() { for c in "$@"; do command -v "$c" >/dev/null || die "$c not found"; done; }
+release() { yq -r "$1" "$ROOT/release.yaml"; }
+kc() { kubectl --context "$CONTEXT" "$@"; }
+ate() { kubectl ate --context "$CONTEXT" "$@" 2> >(grep -v 'no --token-file' >&2); }
+
+SUBSTRATE_VERSION="$(release .substrate.version)"
+SUBSTRATE_IMAGES="$(release .substrate.images)"
+SRC="$CACHE/substrate-$SUBSTRATE_VERSION"
+export GOBIN="$CACHE/bin" PATH="$CACHE/bin:$PATH"
+
+case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64 | arm64) ARCH=arm64 ;; *) die "unsupported machine $(uname -m)" ;; esac
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+
+# Tools release.yaml pins, fetched into .cache/bin and checked against their published checksums.
+tools() {
+  mkdir -p "$CACHE/bin"
+  local v
+  v="$(release .tools.k3d)"
+  if ! [ -x "$CACHE/bin/k3d" ] || ! "$CACHE/bin/k3d" version | grep -q "$v"; then
+    say "fetch k3d $v"
+    curl -sSfL -o "$CACHE/k3d" "https://github.com/k3d-io/k3d/releases/download/$v/k3d-$OS-$ARCH"
+    (cd "$CACHE" && curl -sSfL "https://github.com/k3d-io/k3d/releases/download/$v/checksums.txt" |
+      awk -v f="_dist/k3d-$OS-$ARCH" '$2 == f {print $1 "  k3d"}' | sha256sum -c - >/dev/null) || die "k3d's checksum doesn't match"
+    install -m 0755 "$CACHE/k3d" "$CACHE/bin/k3d" && rm "$CACHE/k3d"
+  fi
+  v="$(release .tools.helm)"
+  if ! [ -x "$CACHE/bin/helm" ] || ! "$CACHE/bin/helm" version --short | grep -q "$v"; then
+    say "fetch helm $v"
+    curl -sSfL -o "$CACHE/helm.tgz" "https://get.helm.sh/helm-$v-$OS-$ARCH.tar.gz"
+    (cd "$CACHE" && curl -sSfL "https://get.helm.sh/helm-$v-$OS-$ARCH.tar.gz.sha256sum" |
+      awk '{print $1 "  helm.tgz"}' | sha256sum -c - >/dev/null) || die "helm's checksum doesn't match"
+    tar -xzf "$CACHE/helm.tgz" -C "$CACHE/bin" --strip-components=1 "$OS-$ARCH/helm" && rm "$CACHE/helm.tgz"
+  fi
+}
+
+# Substrate's installer and manifests come from its source at the pinned tag.
+substrate_source() {
+  [ -d "$SRC/.git" ] && return
+  say "fetch Substrate $SUBSTRATE_VERSION"
+  mkdir -p "$CACHE"
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$SUBSTRATE_VERSION" https://github.com/agent-substrate/substrate.git "$SRC"
+}
+
+cluster() {
+  if k3d cluster list -o json | jq -e --arg n "$NAME" '.[] | select(.name == $n)' >/dev/null; then
+    say "cluster $NAME exists"
+  else
+    say "create k3s cluster $NAME (Bree at http://localhost:$PORT)"
+    # Sandboxes stack overlays under /var/lib/ate, which Docker's overlay root can't hold.
+    docker volume create "$NAME-ate" >/dev/null
+    k3d cluster create "$NAME" --image "rancher/k3s:$(release .kubernetes.k3s)" --servers 1 --agents 0 --no-lb \
+      --volume "$NAME-ate:/var/lib/ate@server:0" --port "127.0.0.1:$PORT:80@server:0:direct" \
+      --wait --timeout 300s --kubeconfig-update-default=true --kubeconfig-switch-context=false >/dev/null
+  fi
+  docker exec "k3d-$NAME-server-0" sysctl -qw net.ipv4.conf.all.proxy_arp=1
+  kc apply -f "$HERE/platform/coredns-ipv4.yaml" >/dev/null
+}
+
+substrate() {
+  say "Substrate $SUBSTRATE_VERSION from $SUBSTRATE_IMAGES"
+  local core="system:serviceaccount:$NS:bree-core"
+  # The images are public; a stale login for their registry would be refused.
+  mkdir -p "$CACHE/docker-anon"
+  # Its in-cluster shape (its installer calls it kind): Postgres, snapshot storage and telemetry in the cluster.
+  (cd "$SRC" && DOCKER_CONFIG="$CACHE/docker-anon" ATE_INSTALL_KIND='' go run ./cmd/ate-setup deploy ate-system \
+    --kind --context "$CONTEXT" \
+    --image-repo "$SUBSTRATE_IMAGES" --image-tag "$SUBSTRATE_VERSION" \
+    --sandbox-classes gvisor --rollout-timeout 5m \
+    --credential-provider="{\"name\":\"bree.bot\",\"address\":\"bree-egress.$NS.svc:50051\"}" \
+    --ingress-allowed-spiffe-ids="spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/$NS/sa/bree-core" \
+    --ateapi-authz-bootstrap-owners="system:serviceaccount:ate-system:ate-client,$core") \
+    > "$CACHE/substrate-install.log" 2>&1 || { tail -20 "$CACHE/substrate-install.log"; die "Substrate's install failed; see $CACHE/substrate-install.log"; }
+  (cd "$SRC" && go install ./cmd/kubectl-ate)
+
+  # atelet pulls environment images by their localhost name from the in-cluster registry.
+  local replacement="bree-registry.$NS.svc.cluster.local:5000"
+  if ! kc -n ate-system get ds atelet -o json | jq -e --arg r "--localhost-registry-replacement=$replacement" \
+      '.spec.template.spec.containers[] | select(.name == "atelet") | .args | index($r)' >/dev/null; then
+    kc -n ate-system get ds atelet -o json |
+      jq --arg r "--localhost-registry-replacement=$replacement" \
+        '(.spec.template.spec.containers[] | select(.name == "atelet") | .args) |= map(if startswith("--localhost-registry-replacement=") then $r else . end)' |
+      kc apply -f - >/dev/null 2>&1
+    kc -n ate-system rollout status ds/atelet --timeout=300s >/dev/null
+  fi
+
+  # Envoy < 1.40 shares one upstream TLS session cache across SNIs, so the egress
+  # gateway resumes host A's session for host B and fails its SAN check.
+  local envoy patched
+  envoy="$(kc -n ate-system get configmap atenet-egress -o jsonpath='{.data.envoy\.yaml}')"
+  if ! grep -q "max_session_keys: 0" <<<"$envoy"; then
+    patched="$(sed -E 's/^( *)("@type": type\.googleapis\.com\/envoy\.extensions\.transport_sockets\.tls\.v3\.UpstreamTlsContext)$/\1\2\n\1max_session_keys: 0/' <<<"$envoy")"
+    kc -n ate-system get configmap atenet-egress -o json | jq --arg v "$patched" '.data["envoy.yaml"] = $v' | kc apply -f - >/dev/null 2>&1
+    kc -n ate-system rollout restart deployment/atenet-egress >/dev/null
+    kc -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
+  fi
+}
+
+platform() {
+  kc create namespace "$NS" --dry-run=client -o yaml | kc apply -f - >/dev/null
+  # Substrate's API takes calls only from namespaces it's told about.
+  kc label namespace "$NS" ate.dev/api-access=true --overwrite >/dev/null
+  local v sum
+  v="$(release .platform.cloudnativepg.version)"
+  sum="$(release .platform.cloudnativepg.sha256)"
+  say "CloudNativePG $v"
+  curl -sSfL -o "$CACHE/cnpg.yaml" "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v$v/cnpg-$v.yaml"
+  echo "$sum  $CACHE/cnpg.yaml" | sha256sum -c - >/dev/null || die "CloudNativePG's manifest checksum doesn't match"
+  kc apply --server-side --force-conflicts -f "$CACHE/cnpg.yaml" >/dev/null
+  kc -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=300s >/dev/null
+  # Its webhook takes a moment after the rollout to answer.
+  for _ in $(seq 1 30); do kc apply -f "$HERE/platform/postgres.yaml" >/dev/null 2>&1 && break; sleep 2; done
+  kc apply -f "$HERE/platform/postgres.yaml" >/dev/null
+
+  say "registry for environment images"
+  kc apply -f "$HERE/platform/registry.yaml" >/dev/null
+
+  say "wait for Postgres"
+  kc -n "$NS" wait --for=condition=Ready cluster/bree-postgres --timeout=600s >/dev/null
+  kc -n "$NS" rollout status deployment/bree-registry --timeout=300s >/dev/null
+}
+
+# The install's keys, made once and kept with the cluster.
+secrets() {
+  say "install secrets"
+  local dir="$CACHE/secrets-$NAME"
+  mkdir -p "$dir" && chmod 0700 "$dir"
+  secret() { kc -n "$NS" get secret "$1" >/dev/null 2>&1; }
+  secret bree-web || kc -n "$NS" create secret generic bree-web \
+    --from-literal=SECRET_KEY_BASE="$(openssl rand -base64 64 | tr -d '\n')" \
+    --from-literal=RELEASE_COOKIE="$(openssl rand -hex 32)" >/dev/null
+  secret bree-install-key || kc -n "$NS" create secret generic bree-install-key \
+    --from-literal=key="$(openssl rand -base64 32 | tr -d '\n')" >/dev/null
+  if ! secret bree-signing-key; then
+    (umask 077 && openssl genpkey -algorithm ed25519 -out "$dir/signing.pem")
+    kc -n "$NS" create secret generic bree-signing-key --from-file=key.pem="$dir/signing.pem" >/dev/null
+  fi
+  if ! secret bree-dist-tls; then
+    (umask 077 &&
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+        -subj "/CN=bree core nodes CA" -keyout "$dir/ca.key" -out "$dir/ca.pem" 2>/dev/null &&
+      openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -subj "/CN=bree core node" -keyout "$dir/node.key" -out "$dir/node.csr" 2>/dev/null &&
+      openssl x509 -req -in "$dir/node.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" -CAcreateserial -days 3650 \
+        -extfile <(printf 'extendedKeyUsage=serverAuth,clientAuth\n') -out "$dir/node.pem" 2>/dev/null)
+    kc -n "$NS" create secret generic bree-dist-tls \
+      --from-file=ca.pem="$dir/ca.pem" --from-file=node.pem="$dir/node.pem" --from-file=node.key="$dir/node.key" >/dev/null
+  fi
+  # The core connects as the database's owner, a role row-level security applies to (ADR 0009).
+  local uri
+  uri="$(kc -n "$NS" get secret bree-postgres-app -o jsonpath='{.data.uri}' | base64 -d)"
+  kc -n "$NS" create secret generic bree-database --from-literal=DATABASE_URL="$uri" \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+  if [ -n "${BREE_GITHUB_CLIENT_ID:-}" ]; then
+    [ -n "${BREE_GITHUB_CLIENT_SECRET:-}" ] || die "BREE_GITHUB_CLIENT_ID needs BREE_GITHUB_CLIENT_SECRET"
+    kc -n "$NS" create secret generic bree-github-sign-in --from-literal=client-secret="$BREE_GITHUB_CLIENT_SECRET" \
+      --dry-run=client -o yaml | kc apply -f - >/dev/null
+  fi
+  kc -n "$NS" get secret bree-signing-key -o jsonpath='{.data.key\.pem}' | base64 -d |
+    openssl pkey -pubout > "$dir/signing.pub.pem"
+}
+
+# Pushes an image to the in-cluster registry through a port-forward; prints its digest.
+REGISTRY_FORWARD=15000
+registry_forward() {
+  curl -fs -o /dev/null "http://127.0.0.1:$REGISTRY_FORWARD/v2/" 2>/dev/null && return
+  kc -n "$NS" port-forward svc/bree-registry "$REGISTRY_FORWARD:5000" >/dev/null 2>&1 &
+  echo $! > "$CACHE/registry-forward.pid"
+  for _ in $(seq 1 30); do curl -fs -o /dev/null "http://127.0.0.1:$REGISTRY_FORWARD/v2/" 2>/dev/null && return; sleep 0.5; done
+  die "the registry's port-forward didn't come up"
+}
+registry_forward_stop() {
+  [ -f "$CACHE/registry-forward.pid" ] && kill "$(cat "$CACHE/registry-forward.pid")" 2>/dev/null || true
+  rm -f "$CACHE/registry-forward.pid"
+}
+push() {
+  local name="$1" local="127.0.0.1:$REGISTRY_FORWARD/$1:local"
+  docker tag "$name:local" "$local"
+  docker push -q "$local" >/dev/null
+  curl -fsSI -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+    "http://127.0.0.1:$REGISTRY_FORWARD/v2/$name/manifests/local" |
+    tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}'
+}
+
+# Builds Bree's images from the checkouts in $SOURCE: the cluster's nodes get
+# the services', the in-cluster registry the sandbox image and the agent layer.
+local_images() {
+  local repo
+  for repo in core egress builder substrate runner; do
+    [ -d "$SOURCE/$repo" ] || die "no $repo checkout in $SOURCE (set BREE_SOURCE)"
+  done
+  say "build Bree's images from $SOURCE"
+  docker build -q -t bree-core:local "$SOURCE/core" >/dev/null
+  docker build -q -t bree-egress:local "$SOURCE/egress" >/dev/null
+  docker build -q -t bree-builder:local "$SOURCE/builder" >/dev/null
+  docker build -q -t bree-executor:local -f "$SOURCE/builder/Dockerfile.executor" "$SOURCE/builder" >/dev/null
+
+  say "pack bree-runner into the sandbox image and agent layer"
+  (cd "$SOURCE/runner" && npm ci --silent && npm run -s build) >/dev/null
+  local d tgz
+  for d in sandbox agent; do
+    mkdir -p "$SOURCE/substrate/images/$d/.build"
+    tgz="$(cd "$SOURCE/runner" && npm pack --silent --pack-destination "$SOURCE/substrate/images/$d/.build" | tail -1)"
+    mv -f "$SOURCE/substrate/images/$d/.build/$tgz" "$SOURCE/substrate/images/$d/.build/bree-runner.tgz"
+  done
+  docker build -q -t bree-sandbox:local "$SOURCE/substrate/images/sandbox" >/dev/null
+  docker build -q -t bree-agent:local "$SOURCE/substrate/images/agent" >/dev/null
+
+  # Tagged by content, so a changed image rolls its pods.
+  say "load images into the cluster"
+  local image refs=()
+  for image in core egress builder executor; do
+    refs+=("bree-$image:$(docker image inspect "bree-$image:local" --format '{{.Id}}' | cut -c8-19)")
+    docker tag "bree-$image:local" "${refs[-1]}"
+  done
+  k3d image import --mode direct -c "$NAME" "${refs[@]}" >/dev/null
+  registry_forward
+  SANDBOX_IMAGE="localhost:5000/bree-sandbox@$(push bree-sandbox)"
+  AGENT_IMAGE="bree-registry.$NS.svc.cluster.local:5000/bree-agent@$(push bree-agent)"
+  registry_forward_stop
+  IMAGE_VALUES=(
+    --set "images.core=${refs[0]}" --set "images.egress=${refs[1]}"
+    --set "images.builder=${refs[2]}" --set "images.executor=${refs[3]}"
+    --set images.pullPolicy=Never
+    --set "images.sandbox=$SANDBOX_IMAGE" --set "images.agent=$AGENT_IMAGE"
+  )
+}
+
+release_images() {
+  local image
+  IMAGE_VALUES=()
+  for image in core egress builder executor sandbox agent; do
+    IMAGE_VALUES+=(--set "images.$image=$(release ".bree.images.$image")")
+  done
+}
+
+bree() {
+  case "$IMAGES" in
+    local) local_images ;;
+    release) release_images ;;
+    *) die "BREE_IMAGES is local or release, not $IMAGES" ;;
+  esac
+  say "install Bree"
+  helm upgrade --install bree "$ROOT/charts/bree" --kube-context "$CONTEXT" -n "$NS" --wait --timeout 15m \
+    --set "publicUrl=http://localhost:$PORT" --set "webhookUrl=http://localhost:$PORT" \
+    --set "images.worker=$SUBSTRATE_IMAGES/ateworker-gvisor:$SUBSTRATE_VERSION" \
+    --set-file "signingPublicKey=$CACHE/secrets-$NAME/signing.pub.pem" \
+    --set "signIn.github.clientId=${BREE_GITHUB_CLIENT_ID:-}" \
+    --set core.resources.requests.cpu=100m --set sandboxes.workerResources.requests.memory=2Gi \
+    "${IMAGE_VALUES[@]}" >/dev/null
+  kc -n "$NS" rollout status deployment/bree-core --timeout=300s >/dev/null
+  say "ready: Bree at http://localhost:$PORT"
+}
+
+up() {
+  need docker kubectl go git jq yq curl openssl
+  [ "$IMAGES" = local ] && need npm
+  tools
+  substrate_source
+  cluster
+  substrate
+  platform
+  secrets
+  bree
+  status
+}
+
+down() {
+  need docker
+  tools
+  say "delete cluster $NAME"
+  k3d cluster delete "$NAME" >/dev/null 2>&1 || true
+  docker volume rm "$NAME-ate" >/dev/null 2>&1 || true
+  rm -rf "$CACHE/secrets-$NAME"
+}
+
+status() {
+  kc get pods -n "$NS"
+  kc get workerpools -n bree-sandboxes 2>/dev/null || true
+  curl -fsS -o /dev/null -w "readyz: %{http_code}\n" "http://localhost:$PORT/readyz" || true
+}
+
+probe() {
+  need kubectl jq
+  kc apply -f "$HERE/probe/workerpool.yaml" >/dev/null
+  kc -n bree-probe rollout status deploy/probe-gvisor --timeout=180s >/dev/null
+  ate get atespace probe >/dev/null 2>&1 || ate create atespace probe >/dev/null
+  ate get actor-template nginx -a probe >/dev/null 2>&1 || ate create actor-template -f "$HERE/probe/template.yaml" >/dev/null
+  ate delete actor web1 -a probe >/dev/null 2>&1 || true
+  ate create actor web1 -a probe --template nginx >/dev/null
+  local op state t0
+  for op in resume suspend resume suspend resume; do
+    t0=$(date +%s%3N)
+    # A new template boots once to take its golden snapshot, holding a worker meanwhile.
+    for _ in $(seq 1 60); do
+      ate "$op" actor web1 -a probe >/dev/null 2>"$CACHE/probe.err" && break
+      grep -q ResourceExhausted "$CACHE/probe.err" || { cat "$CACHE/probe.err" >&2; exit 1; }
+      sleep 2
+    done
+    state=$(ate get actor web1 -a probe -o json | jq -r .status.state)
+    printf '%-8s %6sms  %s\n' "$op" "$(( $(date +%s%3N) - t0 ))" "$state"
+    if [ "$state" = ACTOR_STATE_CRASHED ]; then
+      ate get actor web1 -a probe -o json | jq -r .status.crash.message
+      exit 1
+    fi
+  done
+}
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  status) status ;;
+  probe) probe ;;
+  tools) tools ;;
+  setup-code) kc -n "$NS" exec deploy/bree-core -c core -- /app/bin/bree eval Bree.Release.setup_code ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,10 @@
+# The cluster is IPv4-only, but Substrate's egress gateway dials whatever
+# address DNS returns first: AAAA questions get no records.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: coredns-custom, namespace: kube-system}
+data:
+  ipv4-only.override: |
+    template IN AAAA . {
+      rcode NOERROR
+    }

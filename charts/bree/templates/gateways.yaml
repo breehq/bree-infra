@@ -1,0 +1,165 @@
+# The Service and the ServiceAccount share a name: the servicedns pod certificate's
+# SAN is <serviceaccount>.<namespace>.svc, which Substrate's egress gateway checks.
+{{- range $name := list "bree-egress" "bree-gitgw" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: {{ $name }}}
+---
+{{- end }}
+# bree-egress: credentials for Substrate's egress gateway, asked of the core (ADRs 0006, 0012).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bree-egress
+  namespace: {{ .Release.Namespace }}
+  labels: {app: bree-egress}
+spec:
+  replicas: {{ .Values.gateways.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: bree-egress}
+  template:
+    metadata:
+      labels: {app: bree-egress}
+    spec:
+      serviceAccountName: bree-egress
+      terminationGracePeriodSeconds: 40
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "bree.securePod" . | nindent 8 }}
+      containers:
+      - name: bree-egress
+        image: {{ .Values.images.egress }}
+        imagePullPolicy: {{ .Values.images.pullPolicy }}
+        args:
+        - --core-url={{ include "bree.coreUrl" . }}
+        - --shutdown-delay=5s
+        - --drain-timeout=25s
+        ports:
+        - {name: grpc, containerPort: 50051}
+        - {name: health, containerPort: 9091}
+        readinessProbe:
+          httpGet: {path: /readyz, port: health}
+          periodSeconds: 2
+          failureThreshold: 1
+        securityContext:
+          {{- include "bree.secureContainer" . | nindent 10 }}
+        volumeMounts:
+        - {name: servicedns, mountPath: /run/servicedns.podcert.ate.dev, readOnly: true}
+        - {name: podidentity, mountPath: /run/podidentity.podcert.ate.dev, readOnly: true}
+        - {name: core-token, mountPath: /run/bree-core-token, readOnly: true}
+      volumes:
+      - name: servicedns
+        projected:
+          sources:
+          - podCertificate:
+              signerName: servicedns.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+      - name: podidentity
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: podidentity.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels: {podcert.ate.dev/canarying: live}
+              path: trust-bundle.pem
+      - name: core-token
+        projected:
+          sources:
+          - serviceAccountToken: {audience: bree-core, expirationSeconds: 3600, path: token}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: bree-egress, namespace: {{ .Release.Namespace }}}
+spec:
+  selector: {app: bree-egress}
+  ports:
+  - {name: grpc, port: 50051, targetPort: grpc}
+---
+# Only the egress gateway may connect; the mTLS check stands on its own where NetworkPolicy isn't enforced.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: bree-egress, namespace: {{ .Release.Namespace }}}
+spec:
+  podSelector:
+    matchLabels: {app: bree-egress}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: ate-system}
+      podSelector:
+        matchLabels: {app: atenet-egress}
+    ports:
+    - {port: 50051, protocol: TCP}
+---
+# bree-gitgw: git for sandboxes, every request authorized by the core (ADR 0017).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bree-gitgw
+  namespace: {{ .Release.Namespace }}
+  labels: {app: bree-gitgw}
+spec:
+  replicas: {{ .Values.gateways.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: bree-gitgw}
+  template:
+    metadata:
+      labels: {app: bree-gitgw}
+    spec:
+      serviceAccountName: bree-gitgw
+      terminationGracePeriodSeconds: 930
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "bree.securePod" . | nindent 8 }}
+      containers:
+      - name: bree-gitgw
+        image: {{ .Values.images.egress }}
+        imagePullPolicy: {{ .Values.images.pullPolicy }}
+        command: ["/bree-gitgw"]
+        args:
+        - --core-url={{ include "bree.coreUrl" . }}
+        - --shutdown-delay=5s
+        - --drain-timeout=15m
+        ports:
+        - {name: http, containerPort: 8080}
+        - {name: health, containerPort: 9091}
+        readinessProbe:
+          httpGet: {path: /readyz, port: health}
+          periodSeconds: 2
+          failureThreshold: 1
+        livenessProbe:
+          httpGet: {path: /healthz, port: health}
+          periodSeconds: 30
+        securityContext:
+          {{- include "bree.secureContainer" . | nindent 10 }}
+        volumeMounts:
+        - {name: core-token, mountPath: /run/bree-core-token, readOnly: true}
+      volumes:
+      - name: core-token
+        projected:
+          sources:
+          - serviceAccountToken: {audience: bree-core, expirationSeconds: 3600, path: token}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: bree-gitgw, namespace: {{ .Release.Namespace }}}
+spec:
+  selector: {app: bree-gitgw}
+  ports:
+  - {name: http, port: 80, targetPort: http}
