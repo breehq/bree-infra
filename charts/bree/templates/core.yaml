@@ -22,10 +22,6 @@
 - {name: BREE_SUBSTRATE_CA_FILE, value: /run/servicedns.podcert.ate.dev/trust-bundle.pem}
 - {name: BREE_SUBSTRATE_TOKEN_FILE, value: /run/ateapi/token}
 - {name: BREE_ACTOR_JWT_CA_FILE, value: /run/servicedns.podcert.ate.dev/trust-bundle.pem}
-{{- with .Values.signIn.github.clientId }}
-- {name: BREE_GITHUB_CLIENT_ID, value: {{ . | quote }}}
-- {name: BREE_GITHUB_CLIENT_SECRET_FILE, value: /run/bree/github-sign-in/client-secret}
-{{- end }}
 {{- with .Values.core.evictionWaitSeconds }}
 - {name: BREE_EVICTION_WAIT_SECONDS, value: {{ . | quote }}}
 {{- end }}
@@ -114,9 +110,6 @@ spec:
         - {name: sandbox-spec, mountPath: /etc/bree/sandbox, readOnly: true}
         - {name: servicedns, mountPath: /run/servicedns.podcert.ate.dev, readOnly: true}
         - {name: ateapi, mountPath: /run/ateapi, readOnly: true}
-        {{- if .Values.signIn.github.clientId }}
-        - {name: github-sign-in, mountPath: /run/bree/github-sign-in, readOnly: true}
-        {{- end }}
       # Runners are reached through Substrate's router with this pod's identity (bree-egress's bree-router-bridge).
       - name: router-bridge
         image: {{ .Values.images.egress }}
@@ -141,10 +134,6 @@ spec:
         secret: {secretName: {{ .Values.secrets.distTls }}, defaultMode: 0440}
       - name: sandbox-spec
         configMap: {name: bree-sandbox-spec}
-      {{- if .Values.signIn.github.clientId }}
-      - name: github-sign-in
-        secret: {secretName: {{ .Values.signIn.github.secret }}, defaultMode: 0440}
-      {{- end }}
       - name: servicedns
         projected:
           sources:

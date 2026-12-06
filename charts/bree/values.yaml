@@ -41,13 +41,6 @@ secrets:
   # ca.pem, node.pem, node.key: distribution between core nodes over TLS (ADR 0028).
   distTls: bree-dist-tls
 
-# Signing in with GitHub (ADR 0011): an OAuth client of the install's GitHub
-# App or an OAuth app, its secret in a Secret under the key client-secret.
-signIn:
-  github:
-    clientId: ""
-    secret: bree-github-sign-in
-
 # The Ed25519 public half of the signing key, which sandboxes check requests with.
 signingPublicKey: ""
 

@@ -11,8 +11,10 @@
 # beside this one (BREE_SOURCE, by default the home repo this repo sits in);
 # BREE_IMAGES=release uses the images release.yaml pins.
 #
-# Signing in takes a GitHub OAuth client: BREE_GITHUB_CLIENT_ID, with its secret
-# in BREE_GITHUB_CLIENT_SECRET (callback http://localhost:8480/auth/github/callback).
+# The first person signs up with the setup code (appliance setup-code) and
+# creates the install's GitHub App from the sign-in page. GitHub can't deliver
+# webhooks to localhost: set BREE_PUBLIC_URL and BREE_WEBHOOK_URL to public
+# URLs that reach port 8480 for an app with webhooks.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -179,11 +181,6 @@ secrets() {
   uri="$(kc -n "$NS" get secret bree-postgres-app -o jsonpath='{.data.uri}' | base64 -d)"
   kc -n "$NS" create secret generic bree-database --from-literal=DATABASE_URL="$uri" \
     --dry-run=client -o yaml | kc apply -f - >/dev/null
-  if [ -n "${BREE_GITHUB_CLIENT_ID:-}" ]; then
-    [ -n "${BREE_GITHUB_CLIENT_SECRET:-}" ] || die "BREE_GITHUB_CLIENT_ID needs BREE_GITHUB_CLIENT_SECRET"
-    kc -n "$NS" create secret generic bree-github-sign-in --from-literal=client-secret="$BREE_GITHUB_CLIENT_SECRET" \
-      --dry-run=client -o yaml | kc apply -f - >/dev/null
-  fi
   kc -n "$NS" get secret bree-signing-key -o jsonpath='{.data.key\.pem}' | base64 -d |
     openssl pkey -pubout > "$dir/signing.pub.pem"
 }
@@ -277,10 +274,9 @@ bree() {
   esac
   say "install Bree"
   helm upgrade --install bree "$ROOT/charts/bree" --kube-context "$CONTEXT" -n "$NS" --wait --timeout 15m \
-    --set "publicUrl=http://localhost:$PORT" --set "webhookUrl=http://localhost:$PORT" \
+    --set "publicUrl=${BREE_PUBLIC_URL:-http://localhost:$PORT}" --set "webhookUrl=${BREE_WEBHOOK_URL:-http://localhost:$PORT}" \
     --set "images.worker=$SUBSTRATE_IMAGES/ateworker-gvisor:$SUBSTRATE_VERSION" \
     --set-file "signingPublicKey=$CACHE/secrets-$NAME/signing.pub.pem" \
-    --set "signIn.github.clientId=${BREE_GITHUB_CLIENT_ID:-}" \
     --set core.resources.requests.cpu=100m --set sandboxes.workerResources.requests.memory=2Gi \
     "${IMAGE_VALUES[@]}" >/dev/null
   kc -n "$NS" rollout status deployment/bree-core --timeout=300s >/dev/null
