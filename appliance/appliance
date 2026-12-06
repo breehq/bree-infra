@@ -198,7 +198,7 @@ registry_forward() {
   die "the registry's port-forward didn't come up"
 }
 registry_forward_stop() {
-  [ -f "$CACHE/registry-forward.pid" ] && kill "$(cat "$CACHE/registry-forward.pid")" 2>/dev/null || true
+  if [ -f "$CACHE/registry-forward.pid" ]; then kill "$(cat "$CACHE/registry-forward.pid")" 2>/dev/null || true; fi
   rm -f "$CACHE/registry-forward.pid"
 }
 push() {
@@ -254,11 +254,18 @@ local_images() {
   )
 }
 
+# Each image by digest: Substrate takes a sandbox's image only pinned, and a tag can move.
 release_images() {
-  local image
+  local image ref digest
   IMAGE_VALUES=()
   for image in core egress builder executor sandbox agent; do
-    IMAGE_VALUES+=(--set "images.$image=$(release ".bree.images.$image")")
+    ref="$(release ".bree.images.$image")"
+    if [[ "$ref" != *@sha256:* ]]; then
+      digest="$(DOCKER_CONFIG="$CACHE/docker-anon" docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)" ||
+        die "can't resolve $ref; is it public?"
+      ref="${ref%:*}@$digest"
+    fi
+    IMAGE_VALUES+=(--set "images.$image=$ref")
   done
 }
 
