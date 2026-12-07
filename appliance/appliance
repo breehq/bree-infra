@@ -36,12 +36,12 @@ trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
 need() { for c in "$@"; do command -v "$c" >/dev/null || die "$c not found"; done; }
 release() { yq -r "$1" "$ROOT/release.yaml"; }
 kc() { kubectl --context "$CONTEXT" "$@"; }
-ate() { kubectl ate --context "$CONTEXT" "$@" 2> >(grep -v 'no --token-file' >&2); }
+ate() { kubectl ate --context "$CONTEXT" "$@" 2> >(grep -v 'no --token-file' >&2 || true); }
 
 SUBSTRATE_VERSION="$(release .substrate.version)"
 SUBSTRATE_IMAGES="$(release .substrate.images)"
 SRC="$CACHE/substrate-$SUBSTRATE_VERSION"
-export GOBIN="$CACHE/bin" PATH="$CACHE/bin:$PATH"
+export PATH="$CACHE/bin:$PATH"
 
 case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64 | arm64) ARCH=arm64 ;; *) die "unsupported machine $(uname -m)" ;; esac
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -66,9 +66,30 @@ tools() {
       awk '{print $1 "  helm.tgz"}' | sha256sum -c - >/dev/null) || die "helm's checksum doesn't match"
     tar -xzf "$CACHE/helm.tgz" -C "$CACHE/bin" --strip-components=1 "$OS-$ARCH/helm" && rm "$CACHE/helm.tgz"
   fi
+  # Substrate's installer, built by bree-substrate; kubectl-ate, from Substrate's release.
+  v="$SUBSTRATE_VERSION"
+  if [ "$(cat "$CACHE/bin/.ate-setup" 2>/dev/null)" != "$v" ]; then
+    say "fetch ate-setup $v"
+    local base="https://github.com/breehq/bree-substrate/releases/download/ate-setup-$v"
+    curl -sSfL -o "$CACHE/ate-setup" "$base/ate-setup-$OS-$ARCH" || die "can't fetch ate-setup $v"
+    (cd "$CACHE" && curl -sSfL "$base/checksums.txt" |
+      awk -v f="ate-setup-$OS-$ARCH" '$2 == f {print $1 "  ate-setup"}' | sha256sum -c - >/dev/null) ||
+      die "ate-setup's checksum doesn't match"
+    install -m 0755 "$CACHE/ate-setup" "$CACHE/bin/ate-setup" && rm "$CACHE/ate-setup"
+    echo "$v" > "$CACHE/bin/.ate-setup"
+  fi
+  if [ "$(cat "$CACHE/bin/.kubectl-ate" 2>/dev/null)" != "$v" ]; then
+    say "fetch kubectl-ate $v"
+    local base="https://github.com/agent-substrate/substrate/releases/download/$v"
+    curl -sSfL -o "$CACHE/kubectl-ate" "$base/kubectl-ate-$OS-$ARCH" || die "can't fetch kubectl-ate $v"
+    (cd "$CACHE" && curl -sSfL "$base/kubectl-ate-$OS-$ARCH.sha256" |
+      awk '{print $1 "  kubectl-ate"}' | sha256sum -c - >/dev/null) || die "kubectl-ate's checksum doesn't match"
+    install -m 0755 "$CACHE/kubectl-ate" "$CACHE/bin/kubectl-ate" && rm "$CACHE/kubectl-ate"
+    echo "$v" > "$CACHE/bin/.kubectl-ate"
+  fi
 }
 
-# Substrate's installer and manifests come from its source at the pinned tag.
+# Substrate's manifests come from its source at the pinned tag; ate-setup reads them from there.
 substrate_source() {
   [ -d "$SRC/.git" ] && return
   say "fetch Substrate $SUBSTRATE_VERSION"
@@ -97,7 +118,7 @@ substrate() {
   # The images are public; a stale login for their registry would be refused.
   mkdir -p "$CACHE/docker-anon"
   # Its in-cluster shape (its installer calls it kind): Postgres, snapshot storage and telemetry in the cluster.
-  (cd "$SRC" && DOCKER_CONFIG="$CACHE/docker-anon" ATE_INSTALL_KIND='' go run ./cmd/ate-setup deploy ate-system \
+  (cd "$SRC" && DOCKER_CONFIG="$CACHE/docker-anon" ATE_INSTALL_KIND='' ate-setup deploy ate-system \
     --kind --context "$CONTEXT" \
     --image-repo "$SUBSTRATE_IMAGES" --image-tag "$SUBSTRATE_VERSION" \
     --sandbox-classes gvisor --rollout-timeout 5m \
@@ -105,7 +126,6 @@ substrate() {
     --ingress-allowed-spiffe-ids="spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/$NS/sa/bree-core" \
     --ateapi-authz-bootstrap-owners="system:serviceaccount:ate-system:ate-client,$core") \
     > "$CACHE/substrate-install.log" 2>&1 || { tail -20 "$CACHE/substrate-install.log"; die "Substrate's install failed; see $CACHE/substrate-install.log"; }
-  (cd "$SRC" && go install ./cmd/kubectl-ate)
 
   # atelet pulls environment images by their localhost name from the in-cluster registry.
   local replacement="bree-registry.$NS.svc.cluster.local:5000"
@@ -314,7 +334,7 @@ workers() {
 }
 
 up() {
-  need docker kubectl go git jq yq curl openssl
+  need docker kubectl git jq yq curl openssl
   [ "$IMAGES" = local ] && need npm
   tools
   substrate_source

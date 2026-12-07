@@ -14,9 +14,9 @@ the CLI's sign-in.
 
 - **A Linux machine** with Docker and cgroup v2. Start at 16 vCPU and 64 GB
   of memory; each running agent takes one sandbox worker.
-- **Tools on it:** kubectl, Go, git, jq, curl, openssl and
-  [yq](https://github.com/mikefarah/yq). The appliance fetches k3d and Helm
-  itself, at pinned versions with checksums.
+- **Tools on it:** kubectl, git, jq, curl, openssl and
+  [yq](https://github.com/mikefarah/yq). The appliance fetches k3d, Helm and
+  Agent Substrate's tools itself, at pinned versions with checksums.
 - **A URL for Bree,** served over HTTPS by a reverse proxy you run, to
   `http://127.0.0.1:8480` on the machine, keeping the `Host` header. People's
   browsers and the CLI use it, and GitHub sends people back to it after they
@@ -50,10 +50,11 @@ BREE_WEBHOOK_URL=https://hooks.bree.example.com \
 - `BREE_IMAGES=release` installs the images `release.yaml` pins. Without it,
   the appliance builds Bree from source checkouts beside bree-infra (the home
   repo's `bin/bootstrap` clones them).
-- **Decide the webhook URL now.** The GitHub App is created with it in step 3,
-  and an app created without a webhook can't get one yet. A URL on a private
-  address (localhost, a private network, `.local` or `.internal`) creates the
-  app without a webhook.
+- **The webhook URL:** the GitHub App is created with it in step 3. A URL on a
+  private address (localhost, a private network, `.local` or `.internal`)
+  creates the app without a webhook; once the install has a public one, set
+  `BREE_WEBHOOK_URL`, run `appliance up` again, and add it with
+  `bree git app webhook` (see [When something goes wrong](#when-something-goes-wrong)).
 - **Sandbox workers:** each runs one agent at a time, so their number is how
   many agents work at once (suspended agents hold none). The appliance runs as
   many as the machine holds after Bree's own services, about 8 on 16 vCPU and
@@ -263,7 +264,7 @@ tunnel works.
 | "link your github account first" | Do step 6. |
 | "the app isn't installed anywhere you have access to" | Do step 5, with an account you can reach. |
 | "that account is already connected to an organization" | Another organization on this install holds that installation. |
-| Pushes and comments don't reach Bree | The app has no webhook: its webhook URL was private when it was created. |
+| Pushes and comments don't reach Bree | The app has no webhook: its webhook URL was private when it was created. With a public `BREE_WEBHOOK_URL`, run `bree git app webhook` and finish on the settings page it names. |
 | `readyz` isn't 200 | `appliance/appliance status`, then `kubectl --context k3d-bree-appliance -n bree-system logs deploy/bree-core -c core`. |
 
 ## Starting over

@@ -24,9 +24,10 @@ cloud.
 
 ## The appliance
 
-It needs Docker, kubectl, Go, git, jq, curl, openssl and
-[yq](https://github.com/mikefarah/yq); it fetches k3d and Helm itself, at the
-versions `release.yaml` pins, and checks them against their checksums.
+It needs Docker, kubectl, git, jq, curl, openssl and
+[yq](https://github.com/mikefarah/yq); it fetches k3d, Helm, Substrate's
+installer (`ate-setup`) and `kubectl-ate` itself, at the versions
+`release.yaml` pins, and checks them against their checksums.
 
 ```bash
 appliance/appliance up      # create the cluster and install everything
