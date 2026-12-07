@@ -1,13 +1,15 @@
 # What a Bree release is made of. A tag on this repo is a release; every
 # install of it runs exactly these versions.
 bree:
+  version: v0.1.0
+  # Tagged 0.1.0, pinned by digest.
   images:
-    core: ghcr.io/breehq/bree-core:main
-    egress: ghcr.io/breehq/bree-egress:main
-    builder: ghcr.io/breehq/bree-builder:main
-    executor: ghcr.io/breehq/bree-executor:main
-    sandbox: ghcr.io/breehq/bree-sandbox:main
-    agent: ghcr.io/breehq/bree-agent:main
+    core: ghcr.io/breehq/bree-core@sha256:deca0d3c2e18190b6be9e88eff22a078186c37d0f6b4390fae15188de465a729
+    egress: ghcr.io/breehq/bree-egress@sha256:91d9c2f2fef9717515511bb1ae50db449bde79ee5451a949c06cdedbc0a6b2f4
+    builder: ghcr.io/breehq/bree-builder@sha256:a173d2f3b31ef98d67c96b18127395188e8b436c5d1273127a7739bfd5c24dcf
+    executor: ghcr.io/breehq/bree-executor@sha256:1fddc2cece35896da7cb2f668bfd69e76b06451ecfa3ba07545a294ea28c8e53
+    sandbox: ghcr.io/breehq/bree-sandbox@sha256:a4e8555c4b54ae4eee84bd2152877d49439f9efce1b4ac0add3dac335a58d452
+    agent: ghcr.io/breehq/bree-agent@sha256:19fc871187ee645cf5cee46dd1d1c7917ecc757d2749a8e4fda0e1d342dd0493
 substrate:
   version: v1.0.0
   images: ghcr.io/agent-substrate/substrate
