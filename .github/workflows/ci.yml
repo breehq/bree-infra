@@ -53,6 +53,7 @@ jobs:
       - name: Install
         env:
           BREE_SOURCE: ${{ github.workspace }}
+          BREE_WORKERS: "2"
         run: infra/appliance/appliance up
       - name: A sandbox suspends and resumes
         run: infra/appliance/appliance probe

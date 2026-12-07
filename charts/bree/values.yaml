@@ -71,6 +71,9 @@ builder:
 
 sandboxes:
   namespace: bree-sandboxes
+  # Each worker runs one agent's sandbox at a time, so this is how many agents can
+  # work at once (suspended ones hold none). It's the first thing to size: when all
+  # are busy, the next message waits for one to free up. Each takes workerResources.
   workers: 2
   workerResources:
     requests: {cpu: 500m, memory: 4Gi}

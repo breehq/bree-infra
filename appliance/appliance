@@ -11,6 +11,9 @@
 # beside this one (BREE_SOURCE, by default the home repo this repo sits in);
 # BREE_IMAGES=release uses the images release.yaml pins.
 #
+# BREE_WORKERS sets how many sandbox workers run, so how many agents work at
+# once; by default, as many as the machine holds.
+#
 # The first person signs up with the setup code (appliance setup-code) and
 # creates the install's GitHub App from the sign-in page. GitHub can't deliver
 # webhooks to localhost: set BREE_PUBLIC_URL and BREE_WEBHOOK_URL to public
@@ -272,15 +275,40 @@ bree() {
     release) release_images ;;
     *) die "BREE_IMAGES is local or release, not $IMAGES" ;;
   esac
-  say "install Bree"
+  workers
+  say "install Bree, with $WORKERS sandbox workers"
   helm upgrade --install bree "$ROOT/charts/bree" --kube-context "$CONTEXT" -n "$NS" --wait --timeout 15m \
     --set "publicUrl=${BREE_PUBLIC_URL:-http://localhost:$PORT}" --set "webhookUrl=${BREE_WEBHOOK_URL:-http://localhost:$PORT}" \
     --set "images.worker=$SUBSTRATE_IMAGES/ateworker-gvisor:$SUBSTRATE_VERSION" \
     --set-file "signingPublicKey=$CACHE/secrets-$NAME/signing.pub.pem" \
     --set core.resources.requests.cpu=100m --set sandboxes.workerResources.requests.memory=2Gi \
+    --set "sandboxes.workers=$WORKERS" \
     "${IMAGE_VALUES[@]}" >/dev/null
   kc -n "$NS" rollout status deployment/bree-core --timeout=300s >/dev/null
   say "ready: Bree at http://localhost:$PORT"
+}
+
+# Each worker runs one agent at a time, so their number is how many agents work at once.
+# By default, as many as the machine holds after Bree's own services: 4 GiB and 1.5 CPUs each,
+# leaving 8 GiB and 4 CPUs.
+workers() {
+  if [ -n "${BREE_WORKERS:-}" ]; then
+    WORKERS="$BREE_WORKERS"
+    return
+  fi
+  local cpu mem by_cpu by_mem
+  read -r cpu mem < <(kc get node -o jsonpath='{.items[0].status.allocatable.cpu} {.items[0].status.allocatable.memory}')
+  case "$cpu" in *m) cpu=$(( ${cpu%m} / 1000 )) ;; esac
+  case "$mem" in
+    *Ki) mem=$(( ${mem%Ki} / 1024 / 1024 )) ;;
+    *Mi) mem=$(( ${mem%Mi} / 1024 )) ;;
+    *Gi) mem=${mem%Gi} ;;
+    *) mem=$(( mem / 1024 / 1024 / 1024 )) ;;
+  esac
+  by_cpu=$(( (cpu - 4) * 2 / 3 ))
+  by_mem=$(( (mem - 8) / 4 ))
+  WORKERS=$(( by_cpu < by_mem ? by_cpu : by_mem ))
+  [ "$WORKERS" -ge 1 ] || WORKERS=1
 }
 
 up() {

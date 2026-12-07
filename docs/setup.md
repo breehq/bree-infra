@@ -50,6 +50,11 @@ BREE_WEBHOOK_URL=https://hooks.bree.example.com \
   and an app created without a webhook can't get one yet. A URL on a private
   address (localhost, a private network, `.local` or `.internal`) creates the
   app without a webhook.
+- **Sandbox workers:** each runs one agent at a time, so their number is how
+  many agents work at once (suspended agents hold none). The appliance runs as
+  many as the machine holds after Bree's own services, about 8 on 16 vCPU and
+  64 GB; `BREE_WORKERS` sets it. When all are busy, the next message waits for
+  one to free up, and the core logs how long (`wait_reason:no_room`).
 - It ends with `readyz: 200`. `appliance/appliance status` shows the same
   later.
 
