@@ -297,8 +297,9 @@ workers() {
     WORKERS="$BREE_WORKERS"
     return
   fi
-  local cpu mem by_cpu by_mem
-  read -r cpu mem < <(kc get node -o jsonpath='{.items[0].status.allocatable.cpu} {.items[0].status.allocatable.memory}')
+  local alloc cpu mem by_cpu by_mem
+  alloc="$(kc get node -o jsonpath='{.items[0].status.allocatable.cpu} {.items[0].status.allocatable.memory}')"
+  cpu="${alloc% *}" mem="${alloc#* }"
   case "$cpu" in *m) cpu=$(( ${cpu%m} / 1000 )) ;; esac
   case "$mem" in
     *Ki) mem=$(( ${mem%Ki} / 1024 / 1024 )) ;;
