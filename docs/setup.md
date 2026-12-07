@@ -24,12 +24,16 @@ the CLI's sign-in.
 - **A public URL for webhooks** (optional, but without it Bree doesn't hear
   pushes, pull requests or comments). It must be reachable from the internet,
   and proxied to the same port. It can be the same URL as Bree's.
+
+  No reverse proxy or domain at hand? A tunnel gives you both URLs without
+  opening a port: see [Public URLs with a tunnel](#public-urls-with-a-tunnel).
 - **A GitHub account that may create apps** where the app should live: your
   own account, or an organization where you're an owner.
-- **The `bree` CLI** on your own computer:
+- **The `bree` CLI** on your own computer (macOS or Linux; Windows archives
+  are on its [releases](https://github.com/breehq/bree-cli/releases)):
 
   ```bash
-  go install github.com/breehq/bree-cli/cmd/bree@latest
+  curl -fsSL https://raw.githubusercontent.com/breehq/bree-cli/main/install.sh | sh
   ```
 
 ## 1. Install the appliance
@@ -198,6 +202,53 @@ pbpaste | bree slack app create     # the token is read from stdin and not kept
 bree slack connect                  # install it in your workspace
 bree slack link                     # link your own Slack account; others link from the message Bree sends them, or after joining
 ```
+
+## Public URLs with a tunnel
+
+A tunnel runs on the machine, connects out to its provider, and serves an
+HTTPS URL that reaches `http://127.0.0.1:8480`, keeping the `Host` header.
+Pick a URL that will last: the GitHub App and the Slack app are created with
+it, so a URL that changes (like Cloudflare's quick `trycloudflare.com`
+tunnels) breaks them.
+
+**Tailscale Funnel** (no domain needed). With the machine on your tailnet and
+Funnel allowed in its policy:
+
+```bash
+tailscale funnel --bg 8480
+tailscale funnel status          # shows https://<machine>.<tailnet>.ts.net
+```
+
+Use that URL for both `BREE_PUBLIC_URL` and `BREE_WEBHOOK_URL`. Funnel serves
+one name per machine, so Bree's pages and its webhooks share it; signing in
+still needs GitHub and an invitation.
+
+**Cloudflare Tunnel** (a domain on Cloudflare). It can give webhooks their own
+name, so Bree's pages can stay private (behind Cloudflare Access, say):
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create bree
+cloudflared tunnel route dns bree bree.example.com
+cloudflared tunnel route dns bree hooks.bree.example.com
+cat > ~/.cloudflared/config.yml <<CONFIG
+tunnel: bree
+credentials-file: $HOME/.cloudflared/<tunnel id>.json
+ingress:
+  - hostname: bree.example.com
+    service: http://127.0.0.1:8480
+  - hostname: hooks.bree.example.com
+    service: http://127.0.0.1:8480
+  - service: http_status:404
+CONFIG
+cloudflared tunnel run bree      # or install it as a service: cloudflared service install
+```
+
+Then `BREE_PUBLIC_URL=https://bree.example.com` and
+`BREE_WEBHOOK_URL=https://hooks.bree.example.com`.
+
+Either way, step 1's check (`/signin` from outside the machine) tells you the
+tunnel works.
 
 ## When something goes wrong
 
