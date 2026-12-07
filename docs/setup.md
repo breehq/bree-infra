@@ -177,12 +177,15 @@ bree tasks watch <task id>
 ## 11. Invite your team
 
 ```bash
-bree invites create --email teammate@acme.com
+bree invites create --email teammate@acme.com                  # prints their link
+bree invites create --email teammate@acme.com --slack @teammate  # Bree sends it in Slack
 ```
 
-They run `bree auth signup --server https://bree.example.com`, sign in with
-GitHub using an account that has verified that email, and then `bree invites
-accept`.
+They open the link, sign in with a GitHub account that has verified that
+email, and join; the page then offers to link their Slack account. The link
+works once, until the invitation expires in 14 days; inviting the same email
+again gives a new link and retires the old one. Their Slack account doesn't
+let them in: only the invited email does.
 
 ## 12. Slack (optional)
 
@@ -193,7 +196,7 @@ workspace the app should belong to, then:
 ```bash
 pbpaste | bree slack app create     # the token is read from stdin and not kept
 bree slack connect                  # install it in your workspace
-bree slack link                     # each person links their Slack account
+bree slack link                     # link your own Slack account; others link from the message Bree sends them, or after joining
 ```
 
 ## When something goes wrong
@@ -204,6 +207,8 @@ bree slack link                     # each person links their Slack account
 | "This install isn't set up yet" after GitHub | The sign-up link expired while you were on GitHub. Run `bree auth signup --setup-code …` again. |
 | "GitHub didn't let Bree read your email addresses" | Step 3.4 was skipped. Grant **Email addresses: Read-only** at the link it gives, then sign in again. |
 | GitHub: "Invalid GitHub App configuration" | Report it: Bree's manifest is wrong for GitHub. |
+| "That account isn't the invited one" | The invitee signed in with a GitHub account that hasn't verified the invited email. |
+| "This link doesn't work" | The invitation was accepted, re-sent (which replaces its link), revoked or expired. Run `bree invites create` again. |
 | "link your github account first" | Do step 6. |
 | "the app isn't installed anywhere you have access to" | Do step 5, with an account you can reach. |
 | "that account is already connected to an organization" | Another organization on this install holds that installation. |
