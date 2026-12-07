@@ -35,6 +35,8 @@ appliance/appliance down    # delete it and its data
 ```
 
 Bree is then at `http://localhost:8480` (`BREE_APPLIANCE_PORT` changes it).
+[docs/setup.md](docs/setup.md) takes it from there to a working Bree: public
+URLs, the GitHub App, your organization and its repositories.
 
 It's disposable: `down` and `up` rebuild it from nothing. By default it builds
 Bree's images from the checkouts beside this one (`BREE_SOURCE`, the home repo

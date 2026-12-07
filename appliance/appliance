@@ -221,11 +221,11 @@ local_images() {
   docker build -q -t bree-executor:local -f "$SOURCE/builder/Dockerfile.executor" "$SOURCE/builder" >/dev/null
 
   say "pack bree-runner into the sandbox image and agent layer"
-  (cd "$SOURCE/runner" && npm ci --silent && npm run -s build) >/dev/null
+  (cd "$SOURCE/runner" && npm ci --loglevel=error && npm run -s build) >/dev/null
   local d tgz
   for d in sandbox agent; do
     mkdir -p "$SOURCE/substrate/images/$d/.build"
-    tgz="$(cd "$SOURCE/runner" && npm pack --silent --pack-destination "$SOURCE/substrate/images/$d/.build" | tail -1)"
+    tgz="$(cd "$SOURCE/runner" && npm pack --loglevel=error --pack-destination "$SOURCE/substrate/images/$d/.build" | tail -1)"
     mv -f "$SOURCE/substrate/images/$d/.build/$tgz" "$SOURCE/substrate/images/$d/.build/bree-runner.tgz"
   done
   docker build -q -t bree-sandbox:local "$SOURCE/substrate/images/sandbox" >/dev/null
@@ -241,7 +241,7 @@ local_images() {
   k3d image import --mode direct -c "$NAME" "${refs[@]}" >/dev/null
   registry_forward
   SANDBOX_IMAGE="localhost:5000/bree-sandbox@$(push bree-sandbox)"
-  AGENT_IMAGE="bree-registry.$NS.svc.cluster.local:5000/bree-agent@$(push bree-agent)"
+  AGENT_IMAGE="bree-registry.$NS.svc:5000/bree-agent@$(push bree-agent)"
   registry_forward_stop
   IMAGE_VALUES=(
     --set "images.core=${refs[0]}" --set "images.egress=${refs[1]}"
@@ -308,7 +308,9 @@ down() {
 status() {
   kc get pods -n "$NS"
   kc get workerpools -n bree-sandboxes 2>/dev/null || true
-  curl -fsS -o /dev/null -w "readyz: %{http_code}\n" "http://localhost:$PORT/readyz" || true
+  local host="${BREE_PUBLIC_URL:-http://localhost}"
+  host="${host#*://}" && host="${host%%/*}" && host="${host%%:*}"
+  curl -fsS -o /dev/null -H "Host: $host" -w "readyz: %{http_code}\n" "http://localhost:$PORT/readyz" || true
 }
 
 probe() {
