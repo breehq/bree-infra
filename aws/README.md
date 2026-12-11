@@ -15,6 +15,11 @@ own tooling.
   - An IAM role for each workload that calls AWS (`ate-api-server`,
     `atelet`, `bree-builder`), attached through EKS Pod Identity. No pod holds
     a static key.
+  - A role for build executors' registry logins. The builder assumes it for one
+    organization at a time, with a session policy limited to that
+    organization's repositories, so an executor holds a login for its own
+    repositories and no others. Set the chart's `registry.auth: ecr` and
+    `registry.scopedRole` to the `executor_role` output.
 - `modules/cluster`: a VPC and an EKS cluster shaped for Bree. Leave it out if
   you have a cluster.
   - Kubernetes 1.37 with NetworkPolicy enforcement turned on in the VPC CNI.
@@ -40,5 +45,9 @@ Bree shares a cluster with other workloads if the cluster meets these:
   webhook built on Kubernetes API types older than v0.34 drops it from pods
   silently. The AWS Load Balancer Controller before v3.2.0 does this.
 - **NetworkPolicy is enforced.** On the VPC CNI, that's `enableNetworkPolicy`.
-- **Nodes for sandboxes, kept for them.** Workers run privileged, so give them
-  their own nodes, tainted as above.
+- **Nodes for sandboxes, kept for them.** Sandbox workers and build executors
+  run privileged, so give them their own nodes, tainted as above. Then:
+  - Set the chart's `sandboxes.nodeSelector` and `sandboxes.tolerations`. They
+    place the workers and the builder's executors.
+  - Run `substrate/configure --node-selector` after Substrate's install, so
+    atelet runs only on those nodes.

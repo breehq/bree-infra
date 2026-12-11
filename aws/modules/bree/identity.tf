@@ -78,6 +78,10 @@ data "aws_iam_policy_document" "builder" {
     resources = ["*"]
   }
   statement {
+    actions   = ["sts:AssumeRole"]
+    resources = ["arn:${local.partition}:iam::${local.account}:role/${var.name}-executors"]
+  }
+  statement {
     actions = [
       "ecr:BatchCheckLayerAvailability",
       "ecr:BatchGetImage",
@@ -116,4 +120,49 @@ resource "aws_eks_pod_identity_association" "workload" {
   service_account = each.value.service_account
   role_arn        = aws_iam_role.workload[each.key].arn
   tags            = var.tags
+}
+
+# The builder assumes this role with a session policy limited to one
+# organization's repositories, and hands executors only that session's login.
+data "aws_iam_policy_document" "executors_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.workload["bree-builder"].arn]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "executors" {
+  statement {
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+  statement {
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:CompleteLayerUpload",
+      "ecr:CreateRepository",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:InitiateLayerUpload",
+      "ecr:PutImage",
+      "ecr:UploadLayerPart",
+    ]
+    resources = ["arn:${local.partition}:ecr:${local.region}:${local.account}:repository/${local.registry_prefix}/orgs/*"]
+  }
+}
+
+resource "aws_iam_role" "executors" {
+  name                 = "${var.name}-executors"
+  assume_role_policy   = data.aws_iam_policy_document.executors_trust.json
+  max_session_duration = 3600
+  tags                 = var.tags
+}
+
+resource "aws_iam_role_policy" "executors" {
+  name   = "executors"
+  role   = aws_iam_role.executors.id
+  policy = data.aws_iam_policy_document.executors.json
 }

@@ -61,6 +61,11 @@ registry:
   pushPrefix: bree-registry.bree-system.svc:5000
   pullPrefix: localhost:5000
   insecure: true
+  # How the builder reaches the registry: docker-config, with the Secret below, or
+  # ecr, with its own AWS identity. Executors never get either: the builder issues
+  # each a credential for its organization alone, on ECR from a session of scopedRole.
+  auth: docker-config
+  scopedRole: ""
   # A kubernetes.io/dockerconfigjson Secret for the registry; empty for one that takes no credentials.
   secret: ""
 
@@ -78,5 +83,10 @@ sandboxes:
   workerResources:
     requests: {cpu: 500m, memory: 4Gi}
     limits: {cpu: "2", memory: 4Gi}
+  # Where sandbox workers and build executors run. Both are privileged, so in a
+  # cluster shared with other workloads they get nodes of their own, tainted so
+  # nothing else lands there; Substrate's atelet must run on the same nodes.
+  nodeSelector: {}
+  tolerations: []
   cpuMillicores: 2000
   memoryBytes: 2147483648

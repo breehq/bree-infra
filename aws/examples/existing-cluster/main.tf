@@ -41,5 +41,6 @@ output "bree" {
     registry          = module.bree.registry
     database          = module.bree.database
     roles             = module.bree.roles
+    executor_role     = module.bree.executor_role
   }
 }

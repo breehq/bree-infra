@@ -58,3 +58,11 @@ spec:
   template:
     resources:
       {{- toYaml .Values.sandboxes.workerResources | nindent 6 }}
+    {{- with .Values.sandboxes.nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.sandboxes.tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
