@@ -1,0 +1,14 @@
+output "cluster_name" {
+  value = module.cluster.cluster_name
+}
+
+output "bree" {
+  description = "What the Substrate install and Bree's chart are given."
+  value = {
+    region            = module.bree.region
+    snapshot_location = module.bree.snapshot_location
+    registry          = module.bree.registry
+    database          = module.bree.database
+    roles             = module.bree.roles
+  }
+}

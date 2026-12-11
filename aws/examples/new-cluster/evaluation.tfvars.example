@@ -1,0 +1,18 @@
+# A small install for evaluation, deleted along with its data: one NAT gateway,
+# Spot sandbox nodes, and a single-AZ database with no final snapshot.
+region             = "us-west-2"
+api_access_cidrs   = ["203.0.113.10/32"]
+single_nat_gateway = true
+sandbox_nodes = {
+  instance_types = ["m7i.xlarge", "m6i.xlarge"]
+  capacity_type  = "SPOT"
+  max            = 2
+  disk_gib       = 100
+}
+snapshots = { force_destroy = true }
+database = {
+  instance_class      = "db.t4g.micro"
+  multi_az            = false
+  deletion_protection = false
+  skip_final_snapshot = true
+}
