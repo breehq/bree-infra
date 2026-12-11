@@ -128,26 +128,7 @@ substrate() {
     > "$CACHE/substrate-install.log" 2>&1 || { tail -20 "$CACHE/substrate-install.log"; die "Substrate's install failed; see $CACHE/substrate-install.log"; }
 
   # atelet pulls environment images by their localhost name from the in-cluster registry.
-  local replacement="bree-registry.$NS.svc.cluster.local:5000"
-  if ! kc -n ate-system get ds atelet -o json | jq -e --arg r "--localhost-registry-replacement=$replacement" \
-      '.spec.template.spec.containers[] | select(.name == "atelet") | .args | index($r)' >/dev/null; then
-    kc -n ate-system get ds atelet -o json |
-      jq --arg r "--localhost-registry-replacement=$replacement" \
-        '(.spec.template.spec.containers[] | select(.name == "atelet") | .args) |= map(if startswith("--localhost-registry-replacement=") then $r else . end)' |
-      kc apply -f - >/dev/null 2>&1
-    kc -n ate-system rollout status ds/atelet --timeout=300s >/dev/null
-  fi
-
-  # Envoy < 1.40 shares one upstream TLS session cache across SNIs, so the egress
-  # gateway resumes host A's session for host B and fails its SAN check.
-  local envoy patched
-  envoy="$(kc -n ate-system get configmap atenet-egress -o jsonpath='{.data.envoy\.yaml}')"
-  if ! grep -q "max_session_keys: 0" <<<"$envoy"; then
-    patched="$(sed -E 's/^( *)("@type": type\.googleapis\.com\/envoy\.extensions\.transport_sockets\.tls\.v3\.UpstreamTlsContext)$/\1\2\n\1max_session_keys: 0/' <<<"$envoy")"
-    kc -n ate-system get configmap atenet-egress -o json | jq --arg v "$patched" '.data["envoy.yaml"] = $v' | kc apply -f - >/dev/null 2>&1
-    kc -n ate-system rollout restart deployment/atenet-egress >/dev/null
-    kc -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
-  fi
+  "$ROOT/substrate/configure" --context "$CONTEXT" --registry-replacement "bree-registry.$NS.svc.cluster.local:5000"
 }
 
 platform() {

@@ -1,5 +1,9 @@
+{{- $auth := .Values.registry.auth -}}
+{{- if not (has $auth (list "docker-config" "ecr")) }}{{ fail "registry.auth is docker-config or ecr" }}{{ end -}}
+{{- if and (eq $auth "ecr") (not .Values.registry.scopedRole) }}{{ fail "registry.auth ecr needs registry.scopedRole" }}{{ end -}}
 {{- $registrySecret := .Values.registry.secret | default "bree-registry" -}}
-{{- if not .Values.registry.secret }}
+{{- $placement := dict "nodeSelector" .Values.sandboxes.nodeSelector "tolerations" .Values.sandboxes.tolerations -}}
+{{- if and (eq $auth "docker-config") (not .Values.registry.secret) }}
 apiVersion: v1
 kind: Secret
 metadata: {name: bree-registry, namespace: {{ .Release.Namespace }}}
@@ -60,7 +64,9 @@ spec:
     spec:
       serviceAccountName: bree-builder
       terminationGracePeriodSeconds: 1800
+      {{- if or (eq $auth "docker-config") .Values.registry.secret }}
       imagePullSecrets: [{name: {{ $registrySecret }}}]
+      {{- end }}
       securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
       containers:
       - name: bree-builder
@@ -72,10 +78,21 @@ spec:
         - --agent-layer={{ .Values.images.agent }}
         - --insecure-registries={{ .Values.registry.insecure }}
         - --executor-image={{ .Values.images.executor }}
+        - --registry-auth={{ $auth }}
+        {{- if eq $auth "ecr" }}
+        - --registry-scoped-role={{ .Values.registry.scopedRole }}
+        {{- end }}
+        {{- if or (eq $auth "docker-config") .Values.registry.secret }}
         - --registry-secret={{ $registrySecret }}
+        {{- end }}
+        {{- if or .Values.sandboxes.nodeSelector .Values.sandboxes.tolerations }}
+        - {{ printf "--executor-placement=%s" ($placement | toJson) | quote }}
+        {{- end }}
         - --quotas=/etc/bree-builder/quotas.yaml
         - --drain-timeout=29m
+        {{- if eq $auth "docker-config" }}
         env: [{name: DOCKER_CONFIG, value: /etc/bree-registry}]
+        {{- end }}
         ports: [{name: http, containerPort: 8080}]
         readinessProbe:
           httpGet: {path: /readyz, port: http}
@@ -85,13 +102,17 @@ spec:
           {{- include "bree.secureContainer" . | nindent 10 }}
         volumeMounts:
         - {name: state, mountPath: /var/lib/bree-builder}
+        {{- if eq $auth "docker-config" }}
         - {name: registry, mountPath: /etc/bree-registry, readOnly: true}
+        {{- end }}
         - {name: quotas, mountPath: /etc/bree-builder, readOnly: true}
       volumes:
       - name: quotas
         configMap: {name: bree-builder-quotas}
+      {{- if eq $auth "docker-config" }}
       - name: registry
         secret: {secretName: {{ $registrySecret }}, items: [{key: .dockerconfigjson, path: config.json}]}
+      {{- end }}
   volumeClaimTemplates:
   - metadata: {name: state}
     spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: {{ .Values.builder.storage }}}}}

@@ -33,3 +33,8 @@ output "roles" {
   description = "The IAM role each workload runs as, through EKS Pod Identity."
   value       = { for k, r in aws_iam_role.workload : k => r.arn }
 }
+
+output "executor_role" {
+  description = "The role executors' registry credentials are scoped from (the chart's registry.scopedRole)."
+  value       = aws_iam_role.executors.arn
+}

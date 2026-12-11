@@ -22,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Scripts
-        run: shellcheck appliance/appliance
+        run: shellcheck appliance/appliance substrate/configure
       - name: Chart
         run: |
           appliance/appliance tools >/dev/null

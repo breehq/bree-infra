@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# What Bree needs of an Agent Substrate install, applied after its installer
+# (ate-setup) and safe to re-run.
+#   substrate/configure --context CTX [--registry-replacement HOST] [--node-selector KEY=VALUE]
+#
+# --registry-replacement  the registry atelet reaches environment images named
+#                         localhost:5000/... at (an in-cluster registry)
+# --node-selector         run atelet only on nodes with this label: the nodes kept
+#                         for sandboxes, in a cluster shared with other workloads
+set -Eeuo pipefail
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
+
+CONTEXT="" REPLACEMENT="" SELECTOR=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --context) CONTEXT="$2"; shift 2 ;;
+    --registry-replacement) REPLACEMENT="$2"; shift 2 ;;
+    --node-selector) SELECTOR="$2"; shift 2 ;;
+    *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+  esac
+done
+[ -n "$CONTEXT" ] || die "--context is required"
+if [ -n "$SELECTOR" ] && [[ "$SELECTOR" != ?*=?* ]]; then die "--node-selector is KEY=VALUE, not $SELECTOR"; fi
+kc() { kubectl --context "$CONTEXT" -n ate-system "$@"; }
+
+# atelet's DaemonSet: one change, one rollout.
+ds="$(kc get ds atelet -o json)"
+want="$ds"
+if [ -n "$REPLACEMENT" ]; then
+  want="$(jq --arg r "--localhost-registry-replacement=$REPLACEMENT" \
+    '(.spec.template.spec.containers[] | select(.name == "atelet") | .args) |= map(if startswith("--localhost-registry-replacement=") then $r else . end)' <<<"$want")"
+fi
+if [ -n "$SELECTOR" ]; then
+  # A DaemonSet on no node rolls out cleanly, so check there's a node to run on.
+  [ -n "$(kubectl --context "$CONTEXT" get nodes -l "$SELECTOR" -o name)" ] || die "no node is labeled $SELECTOR: atelet would run nowhere"
+  want="$(jq --arg k "${SELECTOR%%=*}" --arg v "${SELECTOR#*=}" \
+    '.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution =
+      {nodeSelectorTerms: [{matchExpressions: [{key: $k, operator: "In", values: [$v]}]}]}' <<<"$want")"
+fi
+if [ "$(jq -S .spec.template <<<"$ds")" != "$(jq -S .spec.template <<<"$want")" ]; then
+  jq 'del(.metadata.managedFields, .status)' <<<"$want" | kc replace -f - >/dev/null
+  kc rollout status ds/atelet --timeout=300s >/dev/null
+fi
+
+# Envoy < 1.40 shares one upstream TLS session cache across SNIs, so the egress
+# gateway resumes host A's session for host B and fails its SAN check.
+envoy="$(kc get configmap atenet-egress -o jsonpath='{.data.envoy\.yaml}')"
+if ! grep -q "max_session_keys: 0" <<<"$envoy"; then
+  patched="$(sed -E 's/^( *)("@type": type\.googleapis\.com\/envoy\.extensions\.transport_sockets\.tls\.v3\.UpstreamTlsContext)$/\1\2\n\1max_session_keys: 0/' <<<"$envoy")"
+  kc get configmap atenet-egress -o json | jq --arg v "$patched" '.data["envoy.yaml"] = $v' | kc replace -f - >/dev/null
+  kc rollout restart deployment/atenet-egress >/dev/null
+  kc rollout status deployment/atenet-egress --timeout=300s >/dev/null
+fi
