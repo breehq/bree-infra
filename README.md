@@ -49,4 +49,4 @@ install's keys sit on its disk. It's for evaluations and small teams.
 
 ## License
 
-[PolyForm Shield 1.0.0](LICENSE.md).
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
