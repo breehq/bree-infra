@@ -68,6 +68,7 @@ module "eks" {
     coredns    = {}
     kube-proxy = {}
     aws-ebs-csi-driver = {
+      configuration_values = jsonencode({ controller = { extraVolumeTags = var.tags } })
       pod_identity_association = [{
         role_arn        = aws_iam_role.ebs_csi.arn
         service_account = "ebs-csi-controller-sa"

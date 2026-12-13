@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Lists what's left in AWS of an install after it's destroyed; exits 1 if anything is.
+#   aws/leftovers NAME REGION
+#
+# NAME is the install's name (the example's `name`, also its cluster's name).
+# KMS keys and secrets pending deletion are listed but don't count: AWS keeps
+# them for their recovery window.
+set -Eeuo pipefail
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
+
+[ $# -eq 2 ] || { sed -n '2,7p' "$0" >&2; exit 2; }
+NAME="$1" REGION="$2"
+aw() { aws --region "$REGION" --output json "$@"; }
+found=0
+report() { # title, then one item per line on stdin
+  local items; items="$(cat)"
+  [ -n "$items" ] || return 0
+  printf '\033[1m%s\033[0m\n' "$1"; printf '  %s\n' "${items//$'\n'/$'\n'  }"
+  [ "${2:-}" = pending ] || found=1
+}
+
+tagged() {
+  aw resourcegroupstaggingapi get-resources --tag-filters "Key=$1,Values=$2" \
+    --query 'ResourceTagMappingList[].ResourceARN' | jq -r '.[]'
+}
+arns="$( { tagged bree.dev/install "$NAME"; tagged "kubernetes.io/cluster/$NAME" owned; tagged "eks:cluster-name" "$NAME"; } | sort -u)"
+
+pending_keys=""
+live=""
+while read -r arn; do
+  [ -n "$arn" ] || continue
+  case "$arn" in
+    arn:*:kms:*:key/*)
+      state="$(aw kms describe-key --key-id "$arn" --query KeyMetadata.KeyState 2>/dev/null | jq -r . || echo gone)"
+      case "$state" in PendingDeletion|gone) pending_keys+="$arn ($state)"$'\n' ;; *) live+="$arn"$'\n' ;; esac ;;
+    arn:*:secretsmanager:*)
+      deleted="$(aw secretsmanager describe-secret --secret-id "$arn" --query DeletedDate 2>/dev/null | jq -r . || echo gone)"
+      if [ "$deleted" = null ]; then live+="$arn"$'\n'; else pending_keys+="$arn (deleted $deleted)"$'\n'; fi ;;
+    *) live+="$arn"$'\n' ;;
+  esac
+done <<<"$arns"
+report "Tagged with the install or its cluster" <<<"${live%$'\n'}"
+report "Pending deletion (not counted)" pending <<<"${pending_keys%$'\n'}"
+
+aw ecr describe-repositories --query 'repositories[].repositoryName' \
+  | jq -r --arg p "$NAME/" '.[] | select(startswith($p))' | report "ECR repositories under $NAME/"
+aw logs describe-log-groups --log-group-name-prefix "/aws/eks/$NAME/" --query 'logGroups[].logGroupName' \
+  | jq -r '.[]' | report "Log groups"
+aw ec2 describe-volumes --filters "Name=tag:bree.dev/install,Values=$NAME" --query 'Volumes[].VolumeId' \
+  | jq -r '.[]' | report "EBS volumes"
+aw elbv2 describe-load-balancers --query 'LoadBalancers[].[LoadBalancerArn,VpcId]' | jq -r '.[] | @tsv' \
+  | while IFS=$'\t' read -r lb vpc; do
+      # shellcheck disable=SC2016 # JMESPath literal
+      name="$(aw ec2 describe-vpcs --vpc-ids "$vpc" --query 'Vpcs[0].Tags[?Key==`Name`].Value | [0]' 2>/dev/null | jq -r . || true)"
+      if [ "$name" = "$NAME" ]; then echo "$lb"; fi
+    done | report "Load balancers in the install's VPC"
+aw ec2 describe-vpcs --filters "Name=tag:Name,Values=$NAME" --query 'Vpcs[].VpcId' | jq -r '.[]' | report "VPCs named $NAME"
+aw iam list-roles --query 'Roles[].RoleName' | jq -r --arg p "$NAME-" '.[] | select(startswith($p))' | report "IAM roles named $NAME-*"
+
+if [ "$found" -eq 0 ]; then echo "Nothing left of $NAME in $REGION."; else exit 1; fi

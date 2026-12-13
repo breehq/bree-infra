@@ -5,3 +5,5 @@
 *.tfstate.*
 .terraform.lock.hcl
 *.tfvars
+*.tfplan
+*.tfplan.txt

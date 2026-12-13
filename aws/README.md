@@ -36,6 +36,18 @@ own tooling.
   sandbox nodes, and a small database that's deleted with the install.
 - `examples/existing-cluster`: `modules/bree` alone, for a cluster you run.
 
+## Deleting an install
+
+`examples/new-cluster/teardown` deletes the example's install with the same
+arguments you gave `tofu apply`. It removes what Kubernetes made in AWS first
+(load balancers, PVC volumes) while the cluster can still delete them, then
+runs `tofu destroy`, deletes the ECR repositories created on push, and runs
+`leftovers`.
+
+`leftovers NAME REGION` lists anything of an install still in AWS. Every
+resource the example creates is tagged `bree.dev/install=NAME`, and so are
+volumes the EBS CSI driver makes and repositories ECR creates on push.
+
 ## Into a cluster you already run
 
 Bree shares a cluster with other workloads if the cluster meets these:
