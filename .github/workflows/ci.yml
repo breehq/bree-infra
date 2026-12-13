@@ -22,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Scripts
-        run: shellcheck appliance/appliance substrate/configure aws/leftovers aws/examples/new-cluster/teardown
+        run: shellcheck -x appliance/appliance lib/common.sh substrate/configure aws/install aws/leftovers aws/examples/new-cluster/teardown
       - name: Chart
         run: |
           appliance/appliance tools >/dev/null

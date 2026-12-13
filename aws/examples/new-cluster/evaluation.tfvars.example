@@ -1,11 +1,11 @@
 # A small install for evaluation, deleted along with its data: one NAT gateway,
-# Spot sandbox nodes, and a single-AZ database with no final snapshot.
+# small sandbox nodes, and a single-AZ database with no final snapshot. Spot
+# (capacity_type = "SPOT") costs less, if your account's Spot quota allows it.
 region             = "us-west-2"
 api_access_cidrs   = ["203.0.113.10/32"]
 single_nat_gateway = true
 sandbox_nodes = {
-  instance_types = ["m7i.xlarge", "m6i.xlarge"]
-  capacity_type  = "SPOT"
+  instance_types = ["m7i.xlarge"]
   max            = 2
   disk_gib       = 100
 }
