@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # JMESPath literals in single quotes
 # Lists what's left in AWS of an install after it's destroyed; exits 1 if anything is.
 #   aws/leftovers NAME REGION
 #
@@ -10,7 +11,7 @@ set -Eeuo pipefail
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
 
-[ $# -eq 2 ] || { sed -n '2,7p' "$0" >&2; exit 2; }
+[ $# -eq 2 ] || { sed -n '3,8p' "$0" >&2; exit 2; }
 NAME="$1" REGION="$2"
 aw() { aws --region "$REGION" --output json "$@"; }
 found=0
@@ -27,6 +28,27 @@ tagged() {
 }
 arns="$( { tagged bree.dev/install "$NAME"; tagged "kubernetes.io/cluster/$NAME" owned; tagged "eks:cluster-name" "$NAME"; } | sort -u)"
 
+# TYPE/ID from an EC2 ARN; a type this doesn't know counts as there.
+ec2_exists() {
+  local type="${1%%/*}" id="${1#*/}" n
+  case "$type" in
+    natgateway) n="$(aw ec2 describe-nat-gateways --nat-gateway-ids "$id" --query 'length(NatGateways[?State!=`deleted`])' 2>/dev/null || echo 0)" ;;
+    security-group) n="$(aw ec2 describe-security-groups --group-ids "$id" --query 'length(SecurityGroups)' 2>/dev/null || echo 0)" ;;
+    security-group-rule) n="$(aw ec2 describe-security-group-rules --security-group-rule-ids "$id" --query 'length(SecurityGroupRules)' 2>/dev/null || echo 0)" ;;
+    subnet) n="$(aw ec2 describe-subnets --subnet-ids "$id" --query 'length(Subnets)' 2>/dev/null || echo 0)" ;;
+    vpc) n="$(aw ec2 describe-vpcs --vpc-ids "$id" --query 'length(Vpcs)' 2>/dev/null || echo 0)" ;;
+    route-table) n="$(aw ec2 describe-route-tables --route-table-ids "$id" --query 'length(RouteTables)' 2>/dev/null || echo 0)" ;;
+    internet-gateway) n="$(aw ec2 describe-internet-gateways --internet-gateway-ids "$id" --query 'length(InternetGateways)' 2>/dev/null || echo 0)" ;;
+    elastic-ip) n="$(aw ec2 describe-addresses --allocation-ids "$id" --query 'length(Addresses)' 2>/dev/null || echo 0)" ;;
+    network-interface) n="$(aw ec2 describe-network-interfaces --network-interface-ids "$id" --query 'length(NetworkInterfaces)' 2>/dev/null || echo 0)" ;;
+    volume) n="$(aw ec2 describe-volumes --volume-ids "$id" --query 'length(Volumes)' 2>/dev/null || echo 0)" ;;
+    launch-template) n="$(aw ec2 describe-launch-templates --launch-template-ids "$id" --query 'length(LaunchTemplates)' 2>/dev/null || echo 0)" ;;
+    instance) n="$(aw ec2 describe-instances --instance-ids "$id" --query 'length(Reservations[].Instances[?State.Name!=`terminated`][])' 2>/dev/null || echo 0)" ;;
+    *) n=1 ;;
+  esac
+  [ "$n" != 0 ]
+}
+
 pending_keys=""
 live=""
 while read -r arn; do
@@ -38,6 +60,9 @@ while read -r arn; do
     arn:*:secretsmanager:*)
       deleted="$(aw secretsmanager describe-secret --secret-id "$arn" --query DeletedDate 2>/dev/null | jq -r . || echo gone)"
       if [ "$deleted" = null ]; then live+="$arn"$'\n'; else pending_keys+="$arn (deleted $deleted)"$'\n'; fi ;;
+    arn:*:ec2:*)
+      # The tagging API lists EC2 resources for a while after they're deleted, so ask EC2.
+      if ec2_exists "${arn##*:}"; then live+="$arn"$'\n'; fi ;;
     *) live+="$arn"$'\n' ;;
   esac
 done <<<"$arns"
@@ -52,7 +77,6 @@ aw ec2 describe-volumes --filters "Name=tag:bree.dev/install,Values=$NAME" --que
   | jq -r '.[]' | report "EBS volumes"
 aw elbv2 describe-load-balancers --query 'LoadBalancers[].[LoadBalancerArn,VpcId]' | jq -r '.[] | @tsv' \
   | while IFS=$'\t' read -r lb vpc; do
-      # shellcheck disable=SC2016 # JMESPath literal
       name="$(aw ec2 describe-vpcs --vpc-ids "$vpc" --query 'Vpcs[0].Tags[?Key==`Name`].Value | [0]' 2>/dev/null | jq -r . || true)"
       if [ "$name" = "$NAME" ]; then echo "$lb"; fi
     done | report "Load balancers in the install's VPC"
