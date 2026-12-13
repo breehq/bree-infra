@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Installs Agent Substrate and Bree on EKS, into what the AWS modules made.
+# Safe to re-run.
+#   aws/install TOFU_DIR
+#
+# TOFU_DIR holds the state of a configuration with the examples' `bree` output
+# (aws/examples/new-cluster or existing-cluster). AWS credentials come from the
+# environment; kubectl's from `aws eks get-token`.
+#
+# BREE_IMAGES_FILE names a file of "<image> <ref>" lines (core, egress,
+# builder, executor, sandbox, agent) to use instead of release.yaml's images.
+# BREE_PUBLIC_URL and BREE_WEBHOOK_URL are where people and webhooks reach the
+# core; without an ingress, a port-forward to bree-core.
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NS=bree-system
+# shellcheck source=lib/common.sh
+source "$ROOT/lib/common.sh"
+
+[ $# -eq 1 ] || { sed -n '2,13p' "$0" >&2; exit 2; }
+need aws tofu kubectl jq yq curl openssl git
+OUT="$(cd "$1" && tofu output -json bree)" || die "no bree output in $1's state"
+o() { jq -r "$1" <<<"$OUT"; }
+CLUSTER="$(o .cluster_name)" REGION="$(o .region)"
+CONTEXT="eks-$CLUSTER"
+export KUBECONFIG="$CACHE/kubeconfig-$CLUSTER"
+kc() { kubectl --context "$CONTEXT" "$@"; }
+
+cluster() {
+  aws --region "$REGION" eks update-kubeconfig --name "$CLUSTER" --alias "$CONTEXT" >/dev/null
+  local v
+  v="$(kc version -o json | jq -r '.serverVersion | "\(.major).\(.minor | rtrimstr("+"))"')"
+  printf '%s\n%s\n' "$(release .kubernetes.minimum)" "$v" | sort -V -C || die "Kubernetes $v is older than $(release .kubernetes.minimum)"
+  kc api-resources --api-group=certificates.k8s.io -o name | grep -q '^podcertificaterequests' ||
+    die "the cluster has no PodCertificateRequest API, which Substrate needs"
+  [ -n "$(kc get nodes -l bree.dev/pool=sandbox -o name)" ] || die "no node is labeled bree.dev/pool=sandbox"
+  kc create namespace "$NS" --dry-run=client -o yaml | kc apply -f - >/dev/null
+  # Substrate's API takes calls only from namespaces it's told about.
+  kc label namespace "$NS" ate.dev/api-access=true --overwrite >/dev/null
+}
+
+# Two databases on the instance: substrate, set up the way Substrate's bring-your-own guide
+# says, and bree, owned by the role the core connects as. Logins are made once and kept.
+DB_HOST="" DB_PORT="" RDS_CA="$CACHE/rds-ca.pem"
+database() {
+  [ "$(o .database)" != null ] || die "the bree output has no database: bring-your-own isn't supported here yet"
+  DB_HOST="$(o .database.host)" DB_PORT="$(o .database.port)"
+  say "databases on $DB_HOST"
+  curl -sSfL -o "$RDS_CA" "https://truststore.pki.rds.amazonaws.com/$REGION/$REGION-bundle.pem"
+  openssl crl2pkcs7 -nocrl -certfile "$RDS_CA" | openssl pkcs7 -print_certs -noout | grep -q 'Amazon RDS' ||
+    die "the RDS CA bundle for $REGION isn't one"
+
+  if ! kc -n "$NS" get secret bree-database-logins >/dev/null 2>&1; then
+    kc -n "$NS" create secret generic bree-database-logins \
+      --from-literal=substrate_owner="$(openssl rand -hex 24)" \
+      --from-literal=substrate_readwrite="$(openssl rand -hex 24)" \
+      --from-literal=bree="$(openssl rand -hex 24)" >/dev/null
+  fi
+  local admin
+  admin="$(aws --region "$REGION" secretsmanager get-secret-value --secret-id "$(o .database.admin_secret_arn)" --query SecretString --output text)"
+  kc -n "$NS" create secret generic bree-database-bootstrap \
+    --from-literal=PGUSER="$(jq -r .username <<<"$admin")" \
+    --from-literal=PGPASSWORD="$(jq -r .password <<<"$admin")" \
+    --from-file=ca.pem="$RDS_CA" \
+    --from-file=substrate.sql="$SRC/pkg/postgressetup/setup.sql" \
+    --from-file=bree.sql=<(cat <<'SQL'
+-- An RDS admin can create roles but isn't a superuser: it must hold a role to hand it a database or schema.
+SET createrole_self_grant = 'set, inherit';
+SELECT format('CREATE ROLE bree LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD %L', :'bree_password')
+  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'bree') \gexec
+ALTER ROLE bree PASSWORD :'bree_password';
+SELECT 'CREATE DATABASE bree OWNER bree' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'bree') \gexec
+SELECT 'CREATE DATABASE substrate' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'substrate') \gexec
+REVOKE ALL ON DATABASE bree FROM PUBLIC;
+REVOKE ALL ON DATABASE substrate FROM PUBLIC;
+SQL
+) --dry-run=client -o yaml | kc apply -f - >/dev/null
+  trap 'kc -n "$NS" delete secret bree-database-bootstrap --ignore-not-found >/dev/null; kc -n "$NS" delete pod bree-database-bootstrap --ignore-not-found >/dev/null' RETURN
+
+  kc -n "$NS" delete pod bree-database-bootstrap --ignore-not-found >/dev/null
+  kc -n "$NS" apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bree-database-bootstrap
+spec:
+  restartPolicy: Never
+  securityContext: {runAsNonRoot: true, runAsUser: 999, seccompProfile: {type: RuntimeDefault}}
+  containers:
+  - name: psql
+    image: postgres:18
+    securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+    envFrom: [{secretRef: {name: bree-database-bootstrap}}]
+    env:
+    - {name: PGHOST, value: "$DB_HOST"}
+    - {name: PGPORT, value: "$DB_PORT"}
+    - {name: PGSSLMODE, value: verify-full}
+    - {name: PGSSLROOTCERT, value: /bootstrap/ca.pem}
+    - {name: SUBSTRATE_OWNER_PASSWORD, valueFrom: {secretKeyRef: {name: bree-database-logins, key: substrate_owner}}}
+    - {name: SUBSTRATE_READWRITE_PASSWORD, valueFrom: {secretKeyRef: {name: bree-database-logins, key: substrate_readwrite}}}
+    - {name: BREE_PASSWORD, valueFrom: {secretKeyRef: {name: bree-database-logins, key: bree}}}
+    command: [bash, -ec]
+    args:
+    - |
+      psql -X -v ON_ERROR_STOP=1 -d postgres -v bree_password="\$BREE_PASSWORD" -f /bootstrap/bree.sql
+      psql -X -v ON_ERROR_STOP=1 -d substrate -1 -c "SET createrole_self_grant = 'set, inherit'" \
+        -v substrate_schema=substrate \
+        -v substrate_owner_role=substrate_owner -v substrate_owner_user=substrate_owner_user \
+        -v substrate_owner_password="\$SUBSTRATE_OWNER_PASSWORD" \
+        -v substrate_readwrite_role=substrate_readwrite -v substrate_readwrite_user=substrate_readwrite_user \
+        -v substrate_readwrite_password="\$SUBSTRATE_READWRITE_PASSWORD" \
+        -f /bootstrap/substrate.sql
+      psql -X -v ON_ERROR_STOP=1 -d postgres \
+        -c 'GRANT CONNECT ON DATABASE substrate TO substrate_owner_user, substrate_readwrite_user'
+    volumeMounts: [{name: bootstrap, mountPath: /bootstrap, readOnly: true}]
+  volumes: [{name: bootstrap, secret: {secretName: bree-database-bootstrap}}]
+YAML
+  local phase=""
+  for _ in $(seq 1 90); do
+    phase="$(kc -n "$NS" get pod bree-database-bootstrap -o jsonpath='{.status.phase}')"
+    case "$phase" in Succeeded | Failed) break ;; esac
+    sleep 2
+  done
+  [ "$phase" = Succeeded ] || { kc -n "$NS" logs bree-database-bootstrap >&2 || true; die "the database bootstrap ended $phase"; }
+}
+
+login() { kc -n "$NS" get secret bree-database-logins -o jsonpath="{.data.$1}" | base64 -d; }
+
+# Substrate's own installer, on a copy of its source with aws/substrate/eks.yaml's patches.
+substrate() {
+  say "Substrate $SUBSTRATE_VERSION, its EKS shape"
+  local src="$CACHE/substrate-$SUBSTRATE_VERSION-eks"
+  rm -rf "$src" && cp -a "$SRC" "$src"
+  { echo "patches:"; sed -e "s/\${REGION}/$REGION/g" -e '/^#/d' "$ROOT/aws/substrate/eks.yaml"; } >> "$src/manifests/ate-install/base/kustomization.yaml"
+
+  local issuer core="system:serviceaccount:$NS:bree-core"
+  issuer="$(aws --region "$REGION" eks describe-cluster --name "$CLUSTER" --query cluster.identity.oidc.issuer --output text)"
+  local dsn="@$DB_HOST:$DB_PORT/substrate?sslmode=verify-full&sslrootcert=/run/postgres-server-ca/server-ca.pem"
+  mkdir -p "$CACHE/docker-anon"
+  # Snapshot transfers on S3 don't use the GCS transfer account it asks for.
+  (cd "$src" && DOCKER_CONFIG="$CACHE/docker-anon" NO_DEV_ENV=1 ATE_INSTALL_KIND='' \
+    PROJECT_ID=unused SNAPSHOT_TRANSFER_GSA_NAME=unused \
+    ATE_API_POSTGRES_OWNER_CONNECTION_STRING="postgres://substrate_owner_user:$(login substrate_owner)$dsn" \
+    ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING="postgres://substrate_readwrite_user:$(login substrate_readwrite)$dsn" \
+    ate-setup deploy ate-system --context "$CONTEXT" \
+    --image-repo "$SUBSTRATE_IMAGES" --image-tag "$SUBSTRATE_VERSION" \
+    --sandbox-classes gvisor --rollout-timeout 10m \
+    --snapshot-location "$(o .snapshot_location)" \
+    --ateapi-expected-jwt-issuer "$issuer" \
+    --ateapi-postgres-server-ca-file "$RDS_CA" \
+    --credential-provider="{\"name\":\"bree.bot\",\"address\":\"bree-egress.$NS.svc:50051\"}" \
+    --ingress-allowed-spiffe-ids="spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/$NS/sa/bree-core" \
+    --ateapi-authz-bootstrap-owners="system:serviceaccount:ate-system:ate-client,$core") \
+    > "$CACHE/substrate-install-$CLUSTER.log" 2>&1 ||
+    { tail -20 "$CACHE/substrate-install-$CLUSTER.log"; die "Substrate's install failed; see $CACHE/substrate-install-$CLUSTER.log"; }
+
+  "$ROOT/substrate/configure" --context "$CONTEXT" --node-selector bree.dev/pool=sandbox
+}
+
+secrets() {
+  say "install secrets"
+  install_keys "$CACHE/secrets-$CLUSTER"
+  kc -n "$NS" create secret generic bree-database \
+    --from-literal=DATABASE_URL="ecto://bree:$(login bree)@$DB_HOST:$DB_PORT/bree" \
+    --from-file=ca.pem="$RDS_CA" \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+  kc -n "$NS" get secret bree-signing-key -o jsonpath='{.data.key\.pem}' | base64 -d |
+    openssl pkey -pubout > "$CACHE/secrets-$CLUSTER/signing.pub.pem"
+}
+
+images() {
+  IMAGE_VALUES=()
+  local image ref
+  for image in core egress builder executor sandbox agent; do
+    if [ -n "${BREE_IMAGES_FILE:-}" ]; then
+      ref="$(awk -v i="$image" '$1 == i {print $2}' "$BREE_IMAGES_FILE")"
+    else
+      ref="$(release ".bree.images.$image")"
+    fi
+    [[ "$ref" == *@sha256:* ]] || die "the $image image isn't pinned by digest: $ref"
+    IMAGE_VALUES+=(--set "images.$image=$ref")
+  done
+}
+
+bree() {
+  images
+  say "install Bree"
+  local registry
+  registry="$(o .registry.prefix)"
+  helm upgrade --install bree "$ROOT/charts/bree" --kube-context "$CONTEXT" -n "$NS" --wait --timeout 15m \
+    --set "publicUrl=${BREE_PUBLIC_URL:-http://localhost:4100}" --set "webhookUrl=${BREE_WEBHOOK_URL:-http://localhost:4101}" \
+    --set ingress.enabled=false \
+    --set databaseTls=true \
+    --set "images.worker=$SUBSTRATE_IMAGES/ateworker-gvisor:$SUBSTRATE_VERSION" \
+    --set-file "signingPublicKey=$CACHE/secrets-$CLUSTER/signing.pub.pem" \
+    --set "registry.pushPrefix=$registry" --set "registry.pullPrefix=$registry" --set registry.insecure=false \
+    --set registry.auth=ecr --set "registry.scopedRole=$(o .executor_role)" \
+    --set-json 'sandboxes.nodeSelector={"bree.dev/pool":"sandbox"}' \
+    --set-json 'sandboxes.tolerations=[{"key":"ate.dev/sandboxClass","operator":"Exists","effect":"NoSchedule"}]' \
+    "${IMAGE_VALUES[@]}" >/dev/null
+  kc -n "$NS" rollout status deployment/bree-core --timeout=300s >/dev/null
+  say "ready: kubectl --kubeconfig $KUBECONFIG --context $CONTEXT -n $NS port-forward svc/bree-core 4100"
+}
+
+tools
+substrate_source
+cluster
+database
+substrate
+secrets
+bree

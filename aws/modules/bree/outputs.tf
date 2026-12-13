@@ -38,3 +38,7 @@ output "executor_role" {
   description = "The role executors' registry credentials are scoped from (the chart's registry.scopedRole)."
   value       = aws_iam_role.executors.arn
 }
+
+output "cluster_name" {
+  value = var.cluster_name
+}

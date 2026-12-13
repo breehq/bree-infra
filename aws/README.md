@@ -29,6 +29,13 @@ own tooling.
     plane. `sandbox` runs sandbox workers, and its nodes carry the taint
     `ate.dev/sandboxClass=gvisor:NoSchedule` so nothing else lands on them.
 
+## Before you start
+
+- **EC2 quotas.** A new AWS account may allow no instances at all: node groups
+  then sit in CREATING while their launches fail. Check *Running On-Demand
+  Standard instances* and *All Standard Spot Instance Requests* in Service
+  Quotas, in vCPUs; the evaluation sizing needs 4 on-demand and up to 8 Spot.
+
 ## Examples
 
 - `examples/new-cluster`: both modules, from an empty account.
