@@ -13,9 +13,10 @@ trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
 step() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
 cd "$(dirname "$0")"
-NAME="$(tofu output -raw cluster_name 2>/dev/null || true)"
-REGION="$(tofu output -raw region 2>/dev/null || true)"
-[ -n "$NAME" ] && [ -n "$REGION" ] || die "no install in this directory's state (tofu output has no cluster_name and region)"
+# From the configuration, not its outputs: an apply that failed may not have written them.
+var() { local v="$1"; shift; tofu console "$@" <<<"var.$v" | tr -d '"'; }
+NAME="$(var name "$@")" REGION="$(var region "$@")"
+[ -n "$NAME" ] && [ -n "$REGION" ] || die "can't read the install's name and region; pass the arguments you gave tofu apply"
 
 if aws --region "$REGION" eks describe-cluster --name "$NAME" >/dev/null 2>&1; then
   kubeconfig="$(mktemp)"; trap 'rm -f "$kubeconfig"' EXIT

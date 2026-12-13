@@ -33,15 +33,44 @@ own tooling.
 
 - **EC2 quotas.** A new AWS account may allow no instances at all: node groups
   then sit in CREATING while their launches fail. Check *Running On-Demand
-  Standard instances* and *All Standard Spot Instance Requests* in Service
-  Quotas, in vCPUs; the evaluation sizing needs 4 on-demand and up to 8 Spot.
+  Standard instances* in Service Quotas, in vCPUs: the evaluation sizing needs
+  12 (two system nodes and up to two sandbox nodes). AWS may review an increase
+  by hand, and turns down Spot increases for new accounts more readily than
+  on-demand, so the evaluation sizing doesn't use Spot.
 
 ## Examples
 
 - `examples/new-cluster`: both modules, from an empty account.
-  `evaluation.tfvars.example` sizes it for an evaluation: one NAT gateway, Spot
+  `evaluation.tfvars.example` sizes it for an evaluation: one NAT gateway, small
   sandbox nodes, and a small database that's deleted with the install.
 - `examples/existing-cluster`: `modules/bree` alone, for a cluster you run.
+
+## Installing
+
+From an empty account, with AWS credentials in the environment:
+
+```
+cd aws/examples/new-cluster
+cp evaluation.tfvars.example evaluation.tfvars   # your address in api_access_cidrs
+tofu init && tofu apply -var-file=evaluation.tfvars
+../../install .
+```
+
+`install` reads the configuration's `bree` output and installs, safe to
+re-run:
+
+1. **Databases** on the RDS instance: `substrate`, set up as Substrate's
+   bring-your-own guide describes, and `bree`, owned by the role the core
+   connects as. A one-shot `psql` pod in the cluster runs the setup with the
+   admin login from Secrets Manager. The logins it makes are kept in the Secret
+   `bree-system/bree-database-logins`.
+2. **Substrate**, from its own installer at the version `release.yaml` pins,
+   on a copy of its source with `substrate/eks.yaml`'s patches: snapshots in S3
+   through EKS Pod Identity, atelet's image pulls from ECR through the node's
+   credential provider, and no Google Managed Prometheus resource. Then
+   `substrate/configure` keeps atelet on the sandbox nodes.
+3. **Bree's chart**, with ECR for environment images, sandboxes on the sandbox
+   nodes, and TLS to the database checked against the RDS CA.
 
 ## Deleting an install
 
