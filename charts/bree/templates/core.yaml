@@ -1,3 +1,18 @@
+{{- define "bree.databaseMount" -}}
+{{- if .Values.databaseTls }}
+- {name: database-ca, mountPath: /run/bree/database, readOnly: true}
+{{- end }}
+{{- end }}
+
+{{- define "bree.databaseVolume" -}}
+{{- if .Values.databaseTls }}
+- name: database-ca
+  secret:
+    secretName: {{ .Values.secrets.database }}
+    items: [{key: ca.pem, path: ca.pem}]
+{{- end }}
+{{- end }}
+
 {{- define "bree.coreEnv" -}}
 - {name: PORT, value: "4100"}
 - {name: BREE_WEBHOOK_PORT, value: "4101"}
@@ -7,6 +22,9 @@
 - {name: BREE_NAMESPACE, value: {{ .Release.Namespace | quote }}}
 - name: DATABASE_URL
   valueFrom: {secretKeyRef: {name: {{ .Values.secrets.database }}, key: DATABASE_URL}}
+{{- if .Values.databaseTls }}
+- {name: DATABASE_CA_FILE, value: /run/bree/database/ca.pem}
+{{- end }}
 - name: SECRET_KEY_BASE
   valueFrom: {secretKeyRef: {name: {{ .Values.secrets.web }}, key: SECRET_KEY_BASE}}
 # A release's own cookie is in its image, which is public.
@@ -105,6 +123,7 @@ spec:
         volumeMounts:
         - {name: tmp, mountPath: /tmp}
         - {name: install-key, mountPath: /run/bree/install-key, readOnly: true}
+        {{- include "bree.databaseMount" . | nindent 8 }}
         - {name: signing-key, mountPath: /run/bree/signing-key, readOnly: true}
         - {name: dist-tls, mountPath: /run/bree/dist-tls, readOnly: true}
         - {name: sandbox-spec, mountPath: /etc/bree/sandbox, readOnly: true}
@@ -126,6 +145,7 @@ spec:
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- include "bree.databaseVolume" . | nindent 6 }}
       - name: install-key
         secret: {secretName: {{ .Values.secrets.installKey }}, defaultMode: 0440}
       - name: signing-key
@@ -223,6 +243,8 @@ spec:
           {{- include "bree.secureContainer" . | nindent 10 }}
         volumeMounts:
         - {name: tmp, mountPath: /tmp}
+        {{- include "bree.databaseMount" . | nindent 8 }}
       volumes:
       - name: tmp
         emptyDir: {}
+      {{- include "bree.databaseVolume" . | nindent 6 }}

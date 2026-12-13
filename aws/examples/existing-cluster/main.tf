@@ -36,6 +36,7 @@ module "bree" {
 
 output "bree" {
   value = {
+    cluster_name      = module.bree.cluster_name
     region            = module.bree.region
     snapshot_location = module.bree.snapshot_location
     registry          = module.bree.registry

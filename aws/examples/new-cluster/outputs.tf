@@ -9,6 +9,7 @@ output "region" {
 output "bree" {
   description = "What the Substrate install and Bree's chart are given."
   value = {
+    cluster_name      = module.bree.cluster_name
     region            = module.bree.region
     snapshot_location = module.bree.snapshot_location
     registry          = module.bree.registry

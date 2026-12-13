@@ -1,0 +1,62 @@
+# Substrate's base manifests, shaped for EKS. aws/install adds these patches to
+# a copy of Substrate's source at the pinned tag before running ate-setup, so
+# its re-applies keep them.
+#
+# ${REGION} is replaced with the install's region.
+- patch: |-
+    apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: atelet
+      namespace: ate-system
+    spec:
+      template:
+        spec:
+          initContainers:
+          # Snapshots and assets in S3, with the pod's EKS Pod Identity credentials.
+          - name: objectstore-plugin
+            env:
+            - name: ATE_STORAGE_BACKEND
+              value: s3
+            - name: AWS_REGION
+              value: ${REGION}
+          containers:
+          - name: atelet
+            env:
+            # The ECR credential provider atelet runs reads it.
+            - name: AWS_REGION
+              value: ${REGION}
+          # The kubelet's credential provider on EKS AL2023 nodes, for pulls from ECR.
+          volumes:
+          - name: image-credential-provider-bin
+            hostPath:
+              path: /etc/eks/image-credential-provider
+              type: Directory
+          - name: image-credential-provider-config
+            hostPath:
+              path: /etc/eks/image-credential-provider/config.json
+              type: File
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ate-api-server
+      namespace: ate-system
+    spec:
+      template:
+        spec:
+          initContainers:
+          - name: objectstore-plugin
+            env:
+            - name: ATE_STORAGE_BACKEND
+              value: s3
+            - name: AWS_REGION
+              value: ${REGION}
+# A Google Managed Prometheus resource, which EKS has no CRD for.
+- patch: |-
+    $patch: delete
+    apiVersion: monitoring.googleapis.com/v1
+    kind: PodMonitoring
+    metadata:
+      name: atenet-router-envoy
+      namespace: ate-system

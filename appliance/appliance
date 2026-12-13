@@ -22,80 +22,17 @@ set -Eeuo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-CACHE="$ROOT/.cache"
 NAME="${BREE_APPLIANCE_NAME:-bree-appliance}"
 CONTEXT="k3d-$NAME"
 PORT="${BREE_APPLIANCE_PORT:-8480}"
 IMAGES="${BREE_IMAGES:-local}"
 SOURCE="${BREE_SOURCE:-$(cd "$ROOT/.." && pwd)}"
 NS=bree-system
+# shellcheck source=lib/common.sh
+source "$ROOT/lib/common.sh"
 
-say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
-need() { for c in "$@"; do command -v "$c" >/dev/null || die "$c not found"; done; }
-release() { yq -r "$1" "$ROOT/release.yaml"; }
 kc() { kubectl --context "$CONTEXT" "$@"; }
 ate() { kubectl ate --context "$CONTEXT" "$@" 2> >(grep -v 'no --token-file' >&2 || true); }
-
-SUBSTRATE_VERSION="$(release .substrate.version)"
-SUBSTRATE_IMAGES="$(release .substrate.images)"
-SRC="$CACHE/substrate-$SUBSTRATE_VERSION"
-export PATH="$CACHE/bin:$PATH"
-
-case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64 | arm64) ARCH=arm64 ;; *) die "unsupported machine $(uname -m)" ;; esac
-OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-
-# Tools release.yaml pins, fetched into .cache/bin and checked against their published checksums.
-tools() {
-  mkdir -p "$CACHE/bin"
-  local v
-  v="$(release .tools.k3d)"
-  if ! [ -x "$CACHE/bin/k3d" ] || ! "$CACHE/bin/k3d" version | grep -q "$v"; then
-    say "fetch k3d $v"
-    curl -sSfL -o "$CACHE/k3d" "https://github.com/k3d-io/k3d/releases/download/$v/k3d-$OS-$ARCH"
-    (cd "$CACHE" && curl -sSfL "https://github.com/k3d-io/k3d/releases/download/$v/checksums.txt" |
-      awk -v f="_dist/k3d-$OS-$ARCH" '$2 == f {print $1 "  k3d"}' | sha256sum -c - >/dev/null) || die "k3d's checksum doesn't match"
-    install -m 0755 "$CACHE/k3d" "$CACHE/bin/k3d" && rm "$CACHE/k3d"
-  fi
-  v="$(release .tools.helm)"
-  if ! [ -x "$CACHE/bin/helm" ] || ! "$CACHE/bin/helm" version --short | grep -q "$v"; then
-    say "fetch helm $v"
-    curl -sSfL -o "$CACHE/helm.tgz" "https://get.helm.sh/helm-$v-$OS-$ARCH.tar.gz"
-    (cd "$CACHE" && curl -sSfL "https://get.helm.sh/helm-$v-$OS-$ARCH.tar.gz.sha256sum" |
-      awk '{print $1 "  helm.tgz"}' | sha256sum -c - >/dev/null) || die "helm's checksum doesn't match"
-    tar -xzf "$CACHE/helm.tgz" -C "$CACHE/bin" --strip-components=1 "$OS-$ARCH/helm" && rm "$CACHE/helm.tgz"
-  fi
-  # Substrate's installer, built by bree-substrate; kubectl-ate, from Substrate's release.
-  v="$SUBSTRATE_VERSION"
-  if [ "$(cat "$CACHE/bin/.ate-setup" 2>/dev/null)" != "$v" ]; then
-    say "fetch ate-setup $v"
-    local base="https://github.com/breehq/bree-substrate/releases/download/ate-setup-$v"
-    curl -sSfL -o "$CACHE/ate-setup" "$base/ate-setup-$OS-$ARCH" || die "can't fetch ate-setup $v"
-    (cd "$CACHE" && curl -sSfL "$base/checksums.txt" |
-      awk -v f="ate-setup-$OS-$ARCH" '$2 == f {print $1 "  ate-setup"}' | sha256sum -c - >/dev/null) ||
-      die "ate-setup's checksum doesn't match"
-    install -m 0755 "$CACHE/ate-setup" "$CACHE/bin/ate-setup" && rm "$CACHE/ate-setup"
-    echo "$v" > "$CACHE/bin/.ate-setup"
-  fi
-  if [ "$(cat "$CACHE/bin/.kubectl-ate" 2>/dev/null)" != "$v" ]; then
-    say "fetch kubectl-ate $v"
-    local base="https://github.com/agent-substrate/substrate/releases/download/$v"
-    curl -sSfL -o "$CACHE/kubectl-ate" "$base/kubectl-ate-$OS-$ARCH" || die "can't fetch kubectl-ate $v"
-    (cd "$CACHE" && curl -sSfL "$base/kubectl-ate-$OS-$ARCH.sha256" |
-      awk '{print $1 "  kubectl-ate"}' | sha256sum -c - >/dev/null) || die "kubectl-ate's checksum doesn't match"
-    install -m 0755 "$CACHE/kubectl-ate" "$CACHE/bin/kubectl-ate" && rm "$CACHE/kubectl-ate"
-    echo "$v" > "$CACHE/bin/.kubectl-ate"
-  fi
-}
-
-# Substrate's manifests come from its source at the pinned tag; ate-setup reads them from there.
-substrate_source() {
-  [ -d "$SRC/.git" ] && return
-  say "fetch Substrate $SUBSTRATE_VERSION"
-  mkdir -p "$CACHE"
-  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$SUBSTRATE_VERSION" https://github.com/agent-substrate/substrate.git "$SRC"
-}
 
 cluster() {
   if k3d cluster list -o json | jq -e --arg n "$NAME" '.[] | select(.name == $n)' >/dev/null; then
@@ -158,29 +95,7 @@ platform() {
 # The install's keys, made once and kept with the cluster.
 secrets() {
   say "install secrets"
-  local dir="$CACHE/secrets-$NAME"
-  mkdir -p "$dir" && chmod 0700 "$dir"
-  secret() { kc -n "$NS" get secret "$1" >/dev/null 2>&1; }
-  secret bree-web || kc -n "$NS" create secret generic bree-web \
-    --from-literal=SECRET_KEY_BASE="$(openssl rand -base64 64 | tr -d '\n')" \
-    --from-literal=RELEASE_COOKIE="$(openssl rand -hex 32)" >/dev/null
-  secret bree-install-key || kc -n "$NS" create secret generic bree-install-key \
-    --from-literal=key="$(openssl rand -base64 32 | tr -d '\n')" >/dev/null
-  if ! secret bree-signing-key; then
-    (umask 077 && openssl genpkey -algorithm ed25519 -out "$dir/signing.pem")
-    kc -n "$NS" create secret generic bree-signing-key --from-file=key.pem="$dir/signing.pem" >/dev/null
-  fi
-  if ! secret bree-dist-tls; then
-    (umask 077 &&
-      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
-        -subj "/CN=bree core nodes CA" -keyout "$dir/ca.key" -out "$dir/ca.pem" 2>/dev/null &&
-      openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-        -subj "/CN=bree core node" -keyout "$dir/node.key" -out "$dir/node.csr" 2>/dev/null &&
-      openssl x509 -req -in "$dir/node.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" -CAcreateserial -days 3650 \
-        -extfile <(printf 'extendedKeyUsage=serverAuth,clientAuth\n') -out "$dir/node.pem" 2>/dev/null)
-    kc -n "$NS" create secret generic bree-dist-tls \
-      --from-file=ca.pem="$dir/ca.pem" --from-file=node.pem="$dir/node.pem" --from-file=node.key="$dir/node.key" >/dev/null
-  fi
+  install_keys "$CACHE/secrets-$NAME"
   # The core connects as the database's owner, a role row-level security applies to (ADR 0009).
   local uri
   uri="$(kc -n "$NS" get secret bree-postgres-app -o jsonpath='{.data.uri}' | base64 -d)"
@@ -317,7 +232,7 @@ workers() {
 up() {
   need docker kubectl git jq yq curl openssl
   [ "$IMAGES" = local ] && need npm
-  tools
+  tools k3d
   substrate_source
   cluster
   substrate
@@ -329,7 +244,7 @@ up() {
 
 down() {
   need docker
-  tools
+  tools k3d
   say "delete cluster $NAME"
   k3d cluster delete "$NAME" >/dev/null 2>&1 || true
   docker volume rm "$NAME-ate" >/dev/null 2>&1 || true
@@ -375,7 +290,7 @@ case "${1:-}" in
   down) down ;;
   status) status ;;
   probe) probe ;;
-  tools) tools ;;
+  tools) tools k3d ;;
   setup-code) kc -n "$NS" exec deploy/bree-core -c core -- /app/bin/bree eval Bree.Release.setup_code ;;
   *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

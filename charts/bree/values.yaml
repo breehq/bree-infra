@@ -31,6 +31,7 @@ ingress:
 # Secrets the platform creates before installing; each names a Secret in this namespace.
 secrets:
   # DATABASE_URL: the core's database, as a role subject to row-level security.
+  # With databaseTls, also ca.pem: the CA the database's certificate is checked against.
   database: bree-database
   # SECRET_KEY_BASE, and RELEASE_COOKIE for the core's nodes.
   web: bree-web
@@ -40,6 +41,9 @@ secrets:
   signingKey: bree-signing-key
   # ca.pem, node.pem, node.key: distribution between core nodes over TLS (ADR 0028).
   distTls: bree-dist-tls
+
+# Reach the database over TLS, verifying its certificate and host name.
+databaseTls: false
 
 # The Ed25519 public half of the signing key, which sandboxes check requests with.
 signingPublicKey: ""
