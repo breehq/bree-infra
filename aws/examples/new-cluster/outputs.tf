@@ -2,6 +2,10 @@ output "cluster_name" {
   value = module.cluster.cluster_name
 }
 
+output "region" {
+  value = var.region
+}
+
 output "bree" {
   description = "What the Substrate install and Bree's chart are given."
   value = {

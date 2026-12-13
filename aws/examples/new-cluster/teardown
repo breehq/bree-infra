@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Deletes this example's install and everything it made in AWS, then checks nothing is left.
+#   aws/examples/new-cluster/teardown [TOFU_ARGS...]    e.g. -var-file=evaluation.tfvars
+#
+# Kubernetes makes some AWS resources that OpenTofu doesn't know about: load
+# balancers for Services and Ingresses, and EBS volumes for PVCs. They go first,
+# while the cluster is still there to delete them. ECR repositories created on
+# push go after the destroy.
+set -Eeuo pipefail
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
+step() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+
+cd "$(dirname "$0")"
+NAME="$(tofu output -raw cluster_name 2>/dev/null || true)"
+REGION="$(tofu output -raw region 2>/dev/null || true)"
+[ -n "$NAME" ] && [ -n "$REGION" ] || die "no install in this directory's state (tofu output has no cluster_name and region)"
+
+if aws --region "$REGION" eks describe-cluster --name "$NAME" >/dev/null 2>&1; then
+  kubeconfig="$(mktemp)"; trap 'rm -f "$kubeconfig"' EXIT
+  aws --region "$REGION" eks update-kubeconfig --name "$NAME" --kubeconfig "$kubeconfig" >/dev/null
+  k() { kubectl --kubeconfig "$kubeconfig" "$@"; }
+
+  step "Deleting Ingresses, LoadBalancer Services and PVCs"
+  k delete ingress --all -A --wait=false
+  k get svc -A -o json \
+    | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "\(.metadata.namespace) \(.metadata.name)"' \
+    | while read -r ns svc; do k -n "$ns" delete svc "$svc" --wait=false; done
+  # A PVC is held until its pods go, so the workloads using them go first.
+  k get pvc -A -o json | jq -r '.items[].metadata.namespace' | sort -u \
+    | while read -r ns; do k -n "$ns" delete statefulset,deployment,job --all --wait=true --timeout=5m; done
+  k delete pvc --all -A --wait=true --timeout=5m
+
+  step "Waiting for their load balancers and volumes to go"
+  for _ in $(seq 60); do
+    lbs="$(aws --region "$REGION" resourcegroupstaggingapi get-resources --resource-type-filters elasticloadbalancing:loadbalancer \
+      --tag-filters "Key=elbv2.k8s.aws/cluster,Values=$NAME" --query 'length(ResourceTagMappingList)')"
+    vols="$(aws --region "$REGION" ec2 describe-volumes --filters "Name=tag-key,Values=kubernetes.io/created-for/pvc/name" \
+      "Name=tag:bree.dev/install,Values=$NAME" --query 'length(Volumes)')"
+    [ "$lbs" = 0 ] && [ "$vols" = 0 ] && break
+    sleep 10
+  done
+  [ "$lbs" = 0 ] && [ "$vols" = 0 ] || die "$lbs load balancers and $vols volumes are still there after 10 minutes"
+fi
+
+step "tofu destroy"
+tofu destroy -auto-approve "$@"
+
+step "Deleting ECR repositories under $NAME/"
+aws --region "$REGION" ecr describe-repositories --query 'repositories[].repositoryName' --output json \
+  | jq -r --arg p "$NAME/" '.[] | select(startswith($p))' \
+  | while read -r repo; do aws --region "$REGION" ecr delete-repository --repository-name "$repo" --force >/dev/null; echo "  $repo"; done
+
+step "Checking what's left"
+../../leftovers "$NAME" "$REGION"
