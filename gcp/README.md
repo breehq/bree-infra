@@ -96,8 +96,11 @@ continues from step 2, with the setup code from:
 
 ```
 kubectl --kubeconfig ../../../.cache/kubeconfig-bree -n bree-system \
-  exec deploy/bree-core -c core -- /app/bin/bree eval Bree.Release.setup_code
+  exec deploy/bree-core -c core -- /app/bin/bree eval \
+  'Application.ensure_all_started(:tzdata); Bree.Release.setup_code()'
 ```
+
+On Bree v0.2.0 `Bree.Release.setup_code` alone fails with `time_zone_not_found`.
 
 **Back up the Secret `bree-system/bree-install-key`.** It wraps every organization's
 data keys, and losing it loses their secrets.
