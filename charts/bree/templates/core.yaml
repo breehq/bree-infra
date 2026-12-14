@@ -46,8 +46,27 @@
 {{- end -}}
 apiVersion: v1
 kind: ServiceAccount
-metadata: {name: bree-core, namespace: {{ .Release.Namespace }}}
+metadata:
+  name: bree-core
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.core.serviceAccountAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 ---
+{{- if .Values.core.serviceAccountAnnotations }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bree-migrate
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+    {{- toYaml .Values.core.serviceAccountAnnotations | nindent 4 }}
+---
+{{- end }}
 # The core checks the gateways' tokens with TokenReviews.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -83,6 +102,10 @@ spec:
     spec:
       serviceAccountName: bree-core
       terminationGracePeriodSeconds: {{ .Values.core.terminationGracePeriodSeconds }}
+      {{- with .Values.core.sidecars }}
+      initContainers:
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: kubernetes.io/hostname
@@ -189,7 +212,13 @@ spec:
 # The API, MCP and the internal endpoints the gateways call.
 apiVersion: v1
 kind: Service
-metadata: {name: bree-core, namespace: {{ .Release.Namespace }}}
+metadata:
+  name: bree-core
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.ingress.serviceAnnotations.core }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   selector: {app: bree-core}
   ports:
@@ -198,7 +227,13 @@ spec:
 # The webhook listener, the one part meant to face the internet (ADR 0017).
 apiVersion: v1
 kind: Service
-metadata: {name: bree-core-webhooks, namespace: {{ .Release.Namespace }}}
+metadata:
+  name: bree-core-webhooks
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.ingress.serviceAnnotations.webhooks }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   selector: {app: bree-core}
   ports:
@@ -229,8 +264,15 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      {{- if .Values.core.serviceAccountAnnotations }}
+      serviceAccountName: bree-migrate
+      {{- end }}
       securityContext:
         {{- include "bree.securePod" . | nindent 8 }}
+      {{- with .Values.core.sidecars }}
+      initContainers:
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
       containers:
       - name: migrate
         image: {{ .Values.images.core }}

@@ -1,6 +1,6 @@
 {{- $auth := .Values.registry.auth -}}
-{{- if not (has $auth (list "docker-config" "ecr")) }}{{ fail "registry.auth is docker-config or ecr" }}{{ end -}}
-{{- if and (eq $auth "ecr") (not .Values.registry.scopedRole) }}{{ fail "registry.auth ecr needs registry.scopedRole" }}{{ end -}}
+{{- if not (has $auth (list "docker-config" "ecr" "gar")) }}{{ fail "registry.auth is docker-config, ecr or gar" }}{{ end -}}
+{{- if and (ne $auth "docker-config") (not .Values.registry.scopedRole) }}{{ fail (printf "registry.auth %s needs registry.scopedRole" $auth) }}{{ end -}}
 {{- $registrySecret := .Values.registry.secret | default "bree-registry" -}}
 {{- $placement := dict "nodeSelector" .Values.sandboxes.nodeSelector "tolerations" .Values.sandboxes.tolerations -}}
 {{- if and (eq $auth "docker-config") (not .Values.registry.secret) }}
@@ -79,7 +79,7 @@ spec:
         - --insecure-registries={{ .Values.registry.insecure }}
         - --executor-image={{ .Values.images.executor }}
         - --registry-auth={{ $auth }}
-        {{- if eq $auth "ecr" }}
+        {{- if ne $auth "docker-config" }}
         - --registry-scoped-role={{ .Values.registry.scopedRole }}
         {{- end }}
         {{- if or (eq $auth "docker-config") .Values.registry.secret }}

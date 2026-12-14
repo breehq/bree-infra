@@ -24,6 +24,9 @@ ingress:
   # A Secret with the certificate for both hosts; empty when the platform terminates TLS itself.
   tlsSecret: ""
   annotations: {}
+  serviceAnnotations:
+    core: {}
+    webhooks: {}
 
 # The namespace this installs into must carry ate.dev/api-access=true, which
 # Substrate's network policy requires of what calls its API.
@@ -48,6 +51,8 @@ databaseTls: false
 # The Ed25519 public half of the signing key, which sandboxes check requests with.
 signingPublicKey: ""
 
+denyLinkLocal: false
+
 core:
   replicas: 2
   resources:
@@ -56,6 +61,8 @@ core:
   # Above the drain's own limit (20 minutes): see the core's docs/deploying.md.
   terminationGracePeriodSeconds: 1500
   evictionWaitSeconds: ""
+  serviceAccountAnnotations: {}
+  sidecars: []
 
 gateways:
   replicas: 2
@@ -66,8 +73,9 @@ registry:
   pullPrefix: localhost:5000
   insecure: true
   # How the builder reaches the registry: docker-config, with the Secret below, or
-  # ecr, with its own AWS identity. Executors never get either: the builder issues
-  # each a credential for its organization alone, on ECR from a session of scopedRole.
+  # ecr or gar, with its own AWS or Google identity. Executors never get either: the
+  # builder issues each a credential of its own, on ECR for its organization alone from
+  # a session of scopedRole, on Artifact Registry a token of the account scopedRole names.
   auth: docker-config
   scopedRole: ""
   # A kubernetes.io/dockerconfigjson Secret for the registry; empty for one that takes no credentials.
