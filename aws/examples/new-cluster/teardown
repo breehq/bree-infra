@@ -16,7 +16,9 @@ cd "$(dirname "$0")"
 # From the configuration, not its outputs: an apply that failed may not have written them.
 var() { local v="$1"; shift; tofu console "$@" <<<"var.$v" | tr -d '"'; }
 NAME="$(var name "$@")" REGION="$(var region "$@")"
-[ -n "$NAME" ] && [ -n "$REGION" ] || die "can't read the install's name and region; pass the arguments you gave tofu apply"
+if [ -z "$NAME" ] || [ -z "$REGION" ]; then
+  die "can't read the install's name and region; pass the arguments you gave tofu apply"
+fi
 
 if aws --region "$REGION" eks describe-cluster --name "$NAME" >/dev/null 2>&1; then
   kubeconfig="$(mktemp)"; trap 'rm -f "$kubeconfig"' EXIT
@@ -42,7 +44,9 @@ if aws --region "$REGION" eks describe-cluster --name "$NAME" >/dev/null 2>&1; t
     [ "$lbs" = 0 ] && [ "$vols" = 0 ] && break
     sleep 10
   done
-  [ "$lbs" = 0 ] && [ "$vols" = 0 ] || die "$lbs load balancers and $vols volumes are still there after 10 minutes"
+  if [ "$lbs" != 0 ] || [ "$vols" != 0 ]; then
+    die "$lbs load balancers and $vols volumes are still there after 10 minutes"
+  fi
 fi
 
 step "tofu destroy"
