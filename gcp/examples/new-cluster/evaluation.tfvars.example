@@ -1,0 +1,14 @@
+project_id          = "your-project-id"
+region              = "us-central1"
+zones               = 1
+deletion_protection = false
+system_nodes        = { disk_gib = 60 }
+sandbox_nodes = {
+  machine_type = "n2-standard-8"
+  disk_gib     = 100
+}
+snapshots = { force_destroy = true }
+database = {
+  high_availability   = false
+  deletion_protection = false
+}
