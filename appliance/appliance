@@ -230,7 +230,7 @@ workers() {
 up() {
   need docker kubectl git jq yq curl openssl
   [ "$IMAGES" = local ] && need npm
-  tools k3d
+  k3d_tool && tools
   substrate_source
   cluster
   substrate
@@ -242,7 +242,7 @@ up() {
 
 down() {
   need docker
-  tools k3d
+  k3d_tool && tools
   say "delete cluster $NAME"
   k3d cluster delete "$NAME" >/dev/null 2>&1 || true
   docker volume rm "$NAME-ate" >/dev/null 2>&1 || true
@@ -288,7 +288,7 @@ case "${1:-}" in
   down) down ;;
   status) status ;;
   probe) probe ;;
-  tools) tools k3d ;;
+  tools) k3d_tool && tools ;;
   setup-code) kc -n "$NS" exec deploy/bree-core -c core -- /app/bin/bree eval Bree.Release.setup_code ;;
   *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

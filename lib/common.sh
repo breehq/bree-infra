@@ -16,18 +16,23 @@ export PATH="$CACHE/bin:$PATH"
 case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64 | arm64) ARCH=arm64 ;; *) die "unsupported machine $(uname -m)" ;; esac
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 
-# Tools release.yaml pins (k3d only when asked for), fetched into .cache/bin and checked against their published checksums.
-tools() {
+# Tools release.yaml pins, fetched into .cache/bin and checked against their published checksums.
+k3d_tool() {
   mkdir -p "$CACHE/bin"
   local v
   v="$(release .tools.k3d)"
-  if [ "${1:-}" = k3d ] && { ! [ -x "$CACHE/bin/k3d" ] || ! "$CACHE/bin/k3d" version | grep -q "$v"; }; then
+  if ! [ -x "$CACHE/bin/k3d" ] || ! "$CACHE/bin/k3d" version | grep -q "$v"; then
     say "fetch k3d $v"
     curl -sSfL -o "$CACHE/k3d" "https://github.com/k3d-io/k3d/releases/download/$v/k3d-$OS-$ARCH"
     (cd "$CACHE" && curl -sSfL "https://github.com/k3d-io/k3d/releases/download/$v/checksums.txt" |
       awk -v f="_dist/k3d-$OS-$ARCH" '$2 == f {print $1 "  k3d"}' | sha256sum -c - >/dev/null) || die "k3d's checksum doesn't match"
     install -m 0755 "$CACHE/k3d" "$CACHE/bin/k3d" && rm "$CACHE/k3d"
   fi
+}
+
+tools() {
+  mkdir -p "$CACHE/bin"
+  local v
   v="$(release .tools.helm)"
   if ! [ -x "$CACHE/bin/helm" ] || ! "$CACHE/bin/helm" version --short | grep -q "$v"; then
     say "fetch helm $v"
