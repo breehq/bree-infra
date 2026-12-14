@@ -51,6 +51,8 @@ resource "google_compute_global_address" "private_services" {
   address_type  = "INTERNAL"
   prefix_length = 20
   network       = google_compute_network.main.id
+
+  depends_on = [google_compute_subnetwork.nodes]
 }
 
 resource "google_service_networking_connection" "private_services" {
