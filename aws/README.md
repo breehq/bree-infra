@@ -5,6 +5,11 @@ from AWS, in OpenTofu (or Terraform). It's a reference, not the only way.
 Take the modules you need, or read them as a list of what to provide with your
 own tooling.
 
+> **Work in progress.** An install on EKS hasn't yet run end to end.
+> `tofu apply` creates the VPC, cluster and database, and `teardown` and
+> `leftovers` remove and check them. `aws/install` and Substrate's EKS patches
+> have not yet run against a cluster.
+
 ## Modules
 
 - `modules/bree`: Bree's own AWS resources, for any EKS cluster.
