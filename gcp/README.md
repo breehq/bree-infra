@@ -4,11 +4,11 @@ The Google Cloud side of an install (ADR 0029), laid out like [`aws/`](../aws/RE
 what Bree and Agent Substrate need from Google Cloud, in OpenTofu (or Terraform).
 It's a reference, not the only way.
 
-> **Work in progress.** This layout hasn't run on a cluster yet. Its parts come
-> from an install that ran twice on GKE on 2026-12-11, with Bree v0.1.1: an
-> environment build, a sandboxed task with suspend and wake, and a message
-> answered from Slack. Since then it went from three node pools to two, its
-> scripts were rewritten to match `aws/`, and registry logins moved into the builder.
+> **Work in progress.** This layout ran on a new GKE cluster on 2026-12-14: `tofu
+> apply` and `install` from nothing, `install` again, `check-metadata`, and a
+> teardown of a half-made install. Not yet run on it: an environment build, a
+> task that suspends and wakes, and the teardown of a full install. An earlier
+> layout did the first two on 2026-12-11, with Bree v0.1.1.
 >
 > **It needs a builder with `--registry-auth=gar`, which v0.2.0 doesn't have:**
 > Helm would wait 20 minutes for that one and fail. Until a release does, name a
@@ -72,8 +72,9 @@ tofu init && tofu apply -var-file=evaluation.tfvars
 ../../install .
 ```
 
-`install` reads the configuration's `bree` output and installs. It's meant to be
-safe to re-run, with the same `BREE_` variables each time:
+`install` reads the configuration's `bree` output and installs. It's safe to
+re-run, with the same `BREE_` variables each time. That restarts Substrate's egress
+gateway, which every sandbox's traffic goes through, so do it while no agent works:
 
 1. **Database roles**, in a one-shot `psql` Job. Creating roles needs a password
    login once, so it gives Cloud SQL's `postgres` user a random one, then replaces
