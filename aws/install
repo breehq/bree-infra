@@ -165,8 +165,6 @@ secrets() {
     --from-literal=DATABASE_URL="ecto://bree:$(login bree)@$DB_HOST:$DB_PORT/bree" \
     --from-file=ca.pem="$RDS_CA" \
     --dry-run=client -o yaml | kc apply -f - >/dev/null
-  kc -n "$NS" get secret bree-signing-key -o jsonpath='{.data.key\.pem}' | base64 -d |
-    openssl pkey -pubout > "$CACHE/secrets-$CLUSTER/signing.pub.pem"
 }
 
 images() {

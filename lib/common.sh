@@ -67,7 +67,8 @@ substrate_source() {
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$SUBSTRATE_VERSION" https://github.com/agent-substrate/substrate.git "$SRC"
 }
 
-# The install's keys in namespace $NS, made once and kept with the cluster; their files in $1.
+# The install's keys in namespace $NS, made once and kept with the cluster; their files in $1,
+# with the signing key's public half in $1/signing.pub.pem.
 install_keys() {
   local dir="$1"
   mkdir -p "$dir" && chmod 0700 "$dir"
@@ -92,4 +93,6 @@ install_keys() {
     kc -n "$NS" create secret generic bree-dist-tls \
       --from-file=ca.pem="$dir/ca.pem" --from-file=node.pem="$dir/node.pem" --from-file=node.key="$dir/node.key" >/dev/null
   fi
+  kc -n "$NS" get secret bree-signing-key -o jsonpath='{.data.key\.pem}' | base64 -d |
+    openssl pkey -pubout > "$dir/signing.pub.pem"
 }

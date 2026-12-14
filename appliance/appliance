@@ -101,8 +101,6 @@ secrets() {
   uri="$(kc -n "$NS" get secret bree-postgres-app -o jsonpath='{.data.uri}' | base64 -d)"
   kc -n "$NS" create secret generic bree-database --from-literal=DATABASE_URL="$uri" \
     --dry-run=client -o yaml | kc apply -f - >/dev/null
-  kc -n "$NS" get secret bree-signing-key -o jsonpath='{.data.key\.pem}' | base64 -d |
-    openssl pkey -pubout > "$dir/signing.pub.pem"
 }
 
 # Pushes an image to the in-cluster registry through a port-forward; prints its digest.
