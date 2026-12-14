@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
+step() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+
+if [ "${1:-}" = --help ]; then
+  cat <<'USAGE'
+Deletes this example's install and everything it made in Google Cloud, then
+checks nothing is left.
+  gcp/examples/new-cluster/teardown [TOFU_ARGS...]    e.g. -var-file=evaluation.tfvars
+
+Kubernetes makes some resources that OpenTofu doesn't know about: the load
+balancer, its certificate, and disks for PVCs. They go first, while the cluster is still there
+to delete them.
+USAGE
+  exit 0
+fi
+
+cd "$(dirname "$0")"
+var() { local v="$1"; shift; tofu console "$@" <<<"var.$v" | tr -d '"'; }
+NAME="$(var name "$@")" PROJECT="$(var project_id "$@")" REGION="$(var region "$@")"
+for value in "$NAME" "$PROJECT" "$REGION"; do
+  [[ "$value" =~ ^[a-z][a-z0-9-]+$ ]] || die "can't read the install's name, project and region; pass the arguments you gave tofu apply"
+done
+
+STATE="$(tofu state pull)"
+[ -n "$STATE" ] || STATE='{}'
+jq -e --arg n "$NAME" --arg p "$PROJECT" '
+  [.resources[]? | select(.mode == "managed" and (.type == "google_container_cluster" or .type == "google_compute_network"))
+   | .instances[].attributes | .name == $n and .project == $p] | all' >/dev/null <<<"$STATE" ||
+  die "this directory's state isn't $NAME in $PROJECT; pass the arguments you gave tofu apply"
+
+PROTECTED="$(jq -r '.resources[]? | select(.mode == "managed") | .type as $t | .instances[].attributes
+  | select(.deletion_protection == true or ($t == "google_storage_bucket" and .force_destroy == false)) | "\($t) \(.name)"' <<<"$STATE")"
+[ -z "$PROTECTED" ] || die "still protected, so nothing was deleted: ${PROTECTED//$'\n'/, }
+Set deletion_protection, database.deletion_protection and snapshots.force_destroy as evaluation.tfvars.example does, and apply"
+
+g() { gcloud --project "$PROJECT" --quiet "$@"; }
+CLUSTERS="$(g container clusters list --format=json)"
+if jq -e --arg n "$NAME" 'any(.name == $n)' >/dev/null <<<"$CLUSTERS"; then
+  kubeconfig="$(mktemp)"; trap 'rm -f "$kubeconfig"' EXIT
+  KUBECONFIG="$kubeconfig" g container clusters get-credentials "$NAME" --location "$REGION" --dns-endpoint >/dev/null 2>&1
+  k() { kubectl --kubeconfig "$kubeconfig" "$@"; }
+
+  step "Deleting the load balancer, its certificate and PVCs"
+  address="$(g compute addresses list --format=json | jq -r --arg n "$NAME" '.[] | select(.name == $n + "-ingress") | .address')"
+  certificates="$(k get managedcertificate -A -o json | jq -c '[.items[].status.certificateName // empty]')"
+  k delete ingress --all -A --wait=true --timeout=10m
+  k delete managedcertificate --all -A --wait=true --timeout=5m
+  k get svc -A -o json |
+    jq -r '.items[] | select(.spec.type == "LoadBalancer") | "\(.metadata.namespace) \(.metadata.name)"' |
+    while read -r ns svc; do k -n "$ns" delete svc "$svc" --wait=true --timeout=5m </dev/null; done
+  k get pvc -A -o json | jq -r '.items[].metadata.namespace' | sort -u |
+    while read -r ns; do
+      k -n "$ns" delete statefulset,deployment,job,cronjob --all --wait=true --timeout=35m </dev/null
+      k -n "$ns" delete pod --all --wait=true --timeout=35m </dev/null
+    done
+  k delete pvc --all -A --wait=true --timeout=5m
+
+  step "Waiting for them to go"
+  for _ in $(seq 60); do
+    rules="$(g compute forwarding-rules list --format=json | jq --arg ip "$address" '[.[] | select(.IPAddress == $ip)] | length')"
+    certs="$(g compute ssl-certificates list --format=json | jq --argjson mine "$certificates" '[.[] | select(.name | IN($mine[]))] | length')"
+    disks="$(k get pv -o json | jq '.items | length')"
+    [ "$rules $certs $disks" != "0 0 0" ] || break
+    sleep 10
+  done
+  [ "$rules $certs $disks" = "0 0 0" ] ||
+    die "$rules load balancer rules, $certs certificates and $disks volumes are still there after 10 minutes"
+fi
+
+step "tofu destroy"
+tofu destroy -auto-approve "$@"
+
+step "Checking what's left"
+../../leftovers "$NAME" "$PROJECT" "$REGION"

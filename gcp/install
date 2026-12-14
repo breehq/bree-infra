@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PLATFORM="$ROOT/gcp/platform"
+NS=bree-system
+# shellcheck source=lib/common.sh
+source "$ROOT/lib/common.sh"
+
+usage() {
+  cat <<'USAGE'
+Installs Agent Substrate and Bree on GKE, into what the GCP modules made.
+Safe to re-run.
+  gcp/install TOFU_DIR
+
+TOFU_DIR holds the state of a configuration with the examples' `bree` output
+(gcp/examples/new-cluster or existing-cluster). Google credentials are gcloud's.
+
+BREE_PUBLIC_URL and BREE_WEBHOOK_URL are the https URLs people and webhooks
+reach the core at; without them there's no ingress, and a port-forward to
+bree-core works. BREE_WORKERS is how many sandbox workers run. BREE_IMAGES_FILE
+names a file of "<image> <ref>" lines (core, egress, builder, executor, sandbox,
+agent) to use instead of release.yaml's images.
+USAGE
+}
+
+[ $# -eq 1 ] || { usage >&2; exit 2; }
+need gcloud gke-gcloud-auth-plugin tofu kubectl jq yq curl openssl git
+PUBLIC_URL="${BREE_PUBLIC_URL:-}" WEBHOOK_URL="${BREE_WEBHOOK_URL:-${BREE_PUBLIC_URL:-}}"
+if [ -n "$PUBLIC_URL$WEBHOOK_URL" ] && { [[ "$PUBLIC_URL" != https://?* ]] || [[ "$WEBHOOK_URL" != https://?* ]]; }; then
+  die "BREE_PUBLIC_URL and BREE_WEBHOOK_URL are https URLs, and the first is needed with the second"
+fi
+OUT="$(cd "$1" && tofu output -json bree)" || die "no bree output in $1's state"
+o() { jq -er "$1" <<<"$OUT"; }
+PROJECT="$(o .project_id)" CLUSTER="$(o .cluster_name)" LOCATION="$(o .cluster_location)"
+CONTEXT="gke_${PROJECT}_${LOCATION}_${CLUSTER}"
+export KUBECONFIG="$CACHE/kubeconfig-$CLUSTER"
+kc() { kubectl --context "$CONTEXT" "$@"; }
+
+host() { local h="${1#*://}"; h="${h%%/*}"; printf '%s' "${h%%:*}"; }
+
+render() {
+  local public hooks proxy
+  public="$(host "$PUBLIC_URL")" hooks="$(host "$WEBHOOK_URL")"
+  proxy="$(yq -r '.spec.template.spec.initContainers[0].image' "$SRC/manifests/ate-install/cloudsql/proxy-sidecar-patch.yaml")"
+  [ "$hooks" = "$public" ] || public="$public, $hooks"
+  sed -e "s|@INGRESS_NAME@|$(o .ingress.name)|g" \
+    -e "s|@DOMAINS@|[$public]|g" \
+    -e "s|@REGISTRY@|$(o .registry.prefix)|g" \
+    -e "s|@EXECUTOR_ROLE@|$(o .executor_role)|g" \
+    -e "s|@PROXY_IMAGE@|$proxy|g" \
+    -e "s|@SQL_CONNECTION@|$(o .database.connection)|g" \
+    -e "s|@SQL_IP@|$(o .database.host)|g" \
+    -e "s|@CORE_ACCOUNT@|$(o .database.bree.service_account)|g" \
+    -e "s|@BREE_DB_USER@|$(o .database.bree.user)|g" \
+    -e "s|@SUBSTRATE_DB_USER@|$(o .database.substrate.user)|g" \
+    "$PLATFORM/$1"
+}
+
+cluster() {
+  gcloud container clusters get-credentials "$CLUSTER" --location "$LOCATION" --project "$PROJECT" --dns-endpoint >/dev/null 2>&1 ||
+    die "can't get credentials for $CLUSTER in $PROJECT"
+  local v
+  v="$(kc version -o json | jq -r '.serverVersion | "\(.major).\(.minor | rtrimstr("+"))"')"
+  printf '%s\n%s\n' "$(release .kubernetes.minimum)" "$v" | sort -V -C || die "Kubernetes $v is older than $(release .kubernetes.minimum)"
+  kc api-resources --api-group=certificates.k8s.io -o name | grep '^podcertificaterequests' >/dev/null ||
+    die "the cluster has no PodCertificateRequest API, which Substrate needs"
+  [ -n "$(kc get nodes -l bree.dev/pool=sandbox -o name)" ] || die "no node is labeled bree.dev/pool=sandbox"
+  kc create namespace "$NS" --dry-run=client -o yaml | kc apply -f - >/dev/null
+  kc label namespace "$NS" ate.dev/api-access=true --overwrite >/dev/null
+}
+
+postgres_password() {
+  gcloud sql users set-password postgres --instance "$(o .database.instance)" --project "$PROJECT" --password "$1" >/dev/null
+}
+
+database() {
+  local sum password
+  sum="$({ cat "$PLATFORM/sql-bootstrap.sql"; o '.database | tostring'; } | sha256sum | cut -d' ' -f1)"
+  [ "$(kc -n "$NS" get configmap bree-sql-bootstrapped -o jsonpath='{.data.sha}' 2>/dev/null || true)" != "$sum" ] || return 0
+  say "database roles on $(o .database.instance)"
+  password="$(openssl rand -hex 24)"
+  postgres_password "$password"
+  printf '%s' "$password" | kc -n "$NS" create secret generic bree-sql-bootstrap --from-file=password=/dev/stdin \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+  kc -n "$NS" create configmap bree-sql-bootstrap --from-file="$PLATFORM/sql-bootstrap.sql" --dry-run=client -o yaml | kc apply -f - >/dev/null
+  kc -n "$NS" delete job bree-sql-bootstrap --ignore-not-found >/dev/null
+  render sql-bootstrap.yaml | kc apply -f - >/dev/null
+  if ! kc -n "$NS" wait --for=condition=complete job/bree-sql-bootstrap --timeout=300s >/dev/null 2>&1; then
+    kc -n "$NS" logs job/bree-sql-bootstrap --tail=30 >&2 || true
+    die "the database bootstrap failed; run install again, which sets a new postgres password"
+  fi
+  kc -n "$NS" delete secret bree-sql-bootstrap >/dev/null
+  postgres_password "$(openssl rand -hex 24)"
+  kc -n "$NS" create configmap bree-sql-bootstrapped --from-literal=sha="$sum" --dry-run=client -o yaml | kc apply -f - >/dev/null
+}
+
+substrate() {
+  say "Substrate $SUBSTRATE_VERSION, its GKE shape"
+  local log="$CACHE/substrate-install-$CLUSTER.log"
+  mkdir -p "$CACHE/docker-anon"
+  (cd "$SRC" && DOCKER_CONFIG="$CACHE/docker-anon" ATE_INSTALL_KIND='' ate-setup deploy ate-system \
+    --no-dev-env --kubeconfig "$KUBECONFIG" --context "$CONTEXT" \
+    --image-repo "$SUBSTRATE_IMAGES" --image-tag "$SUBSTRATE_VERSION" \
+    --sandbox-classes gvisor --rollout-timeout 10m \
+    --gcp-project-id "$PROJECT" --gcp-cluster-name "$CLUSTER" --gcp-cluster-location "$LOCATION" \
+    --snapshot-location "$(o .snapshot_location)" --snapshot-transfer-gsa-name "$(o .snapshot_transfer_account)" \
+    --ateapi-postgres-cloudsql-instance "$(o .database.connection)" \
+    --ateapi-postgres-cloudsql-gsa "$(o .database.substrate.service_account)" \
+    --credential-provider="{\"name\":\"bree.bot\",\"address\":\"bree-egress.$NS.svc:50051\"}" \
+    --ingress-allowed-spiffe-ids="spiffe://cluster.local/ns/ate-system/sa/atenet-client,spiffe://cluster.local/ns/$NS/sa/bree-core" \
+    --ateapi-authz-bootstrap-owners="system:serviceaccount:ate-system:ate-client,system:serviceaccount:$NS:bree-core") \
+    > "$log" 2>&1 || { tail -20 "$log"; die "Substrate's install failed; see $log"; }
+  kc apply -f "$PLATFORM/egress-gateway-policy.yaml" >/dev/null
+  "$ROOT/substrate/configure" --context "$CONTEXT" --node-selector bree.dev/pool=sandbox
+}
+
+secrets() {
+  say "install secrets"
+  install_keys "$CACHE/secrets-$CLUSTER"
+  local user
+  user="$(o .database.bree.user)"
+  kc -n "$NS" create secret generic bree-database --from-literal=DATABASE_URL="ecto://${user//@/%40}@127.0.0.1:5432/bree" \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+}
+
+bree() {
+  local values="$CACHE/values-$CLUSTER.yaml" image ref
+  local args=(--set ingress.enabled=false --set publicUrl=http://localhost:4100 --set webhookUrl=http://localhost:4101)
+  if [ -n "$PUBLIC_URL" ]; then
+    args=(--set "publicUrl=$PUBLIC_URL" --set "webhookUrl=$WEBHOOK_URL")
+    render ingress.yaml | kc apply -f - >/dev/null
+  fi
+  [ -z "${BREE_WORKERS:-}" ] || args+=(--set "sandboxes.workers=$BREE_WORKERS")
+  for image in core egress builder executor sandbox agent; do
+    if [ -n "${BREE_IMAGES_FILE:-}" ]; then
+      ref="$(awk -v i="$image" '$1 == i {print $2}' "$BREE_IMAGES_FILE")"
+    else
+      ref="$(release ".bree.images.$image")"
+    fi
+    [[ "$ref" == *@sha256:* ]] || die "the $image image isn't pinned by digest: $ref"
+    args+=(--set "images.$image=$ref")
+  done
+  say "install Bree"
+  render values.yaml > "$values"
+  helm upgrade --install bree "$ROOT/charts/bree" --kube-context "$CONTEXT" -n "$NS" --wait --timeout 20m \
+    -f "$values" \
+    --set "images.worker=$SUBSTRATE_IMAGES/ateworker-gvisor:$SUBSTRATE_VERSION" \
+    --set-file "signingPublicKey=$CACHE/secrets-$CLUSTER/signing.pub.pem" \
+    "${args[@]}" >/dev/null
+  kc -n "$NS" rollout status deployment/bree-core --timeout=300s >/dev/null
+  if [ -n "$PUBLIC_URL" ]; then
+    say "ready at $PUBLIC_URL once its DNS points at $(o .ingress.address) and the certificate is issued"
+  else
+    say "ready: kubectl --kubeconfig $KUBECONFIG --context $CONTEXT -n $NS port-forward svc/bree-core 4100:80"
+  fi
+}
+
+tools
+substrate_source
+cluster
+database
+substrate
+secrets
+bree

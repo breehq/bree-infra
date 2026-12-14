@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/common.sh
+source "$ROOT/lib/common.sh"
+IMAGE=curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+CONTROL="control bree-system" EXECUTOR="executor bree-system" SANDBOX="sandbox bree-sandboxes"
+
+usage() {
+  cat <<'USAGE'
+Proves on a live install that build executors and sandbox workers can't reach
+the metadata server, where a pod's Google identity comes from.
+  gcp/check-metadata TOFU_DIR
+
+It starts three pods: a control, which must read the metadata server, and one
+where executors run and one where workers run, which must not. All three must
+reach the internet, so a refusal isn't a broken network.
+USAGE
+}
+
+[ $# -eq 1 ] || { usage >&2; exit 2; }
+need gcloud gke-gcloud-auth-plugin tofu kubectl jq
+OUT="$(cd "$1" && tofu output -json bree)" || die "no bree output in $1's state"
+o() { jq -er "$1" <<<"$OUT"; }
+PROJECT="$(o .project_id)" CLUSTER="$(o .cluster_name)" LOCATION="$(o .cluster_location)"
+export KUBECONFIG="$CACHE/kubeconfig-$CLUSTER"
+kc() { kubectl --context "gke_${PROJECT}_${LOCATION}_${CLUSTER}" "$@"; }
+gcloud container clusters get-credentials "$CLUSTER" --location "$LOCATION" --project "$PROJECT" --dns-endpoint >/dev/null 2>&1 ||
+  die "can't get credentials for $CLUSTER in $PROJECT"
+
+cleanup() {
+  local name ns
+  while read -r name ns; do
+    kc -n "$ns" delete pod "metadata-probe-$name" --ignore-not-found --wait="${1:-false}" >/dev/null 2>&1 || true
+  done <<<"$CONTROL"$'\n'"$EXECUTOR"$'\n'"$SANDBOX"
+}
+
+start() {
+  local name="$1" ns="$2" label="$3" spec="$4"
+  kc -n "$ns" run "metadata-probe-$name" --image="$IMAGE" --restart=Never --labels="$label" \
+    --overrides="{\"spec\":$spec}" --command -- sleep 600 >/dev/null
+  kc -n "$ns" wait --for=condition=Ready "pod/metadata-probe-$name" --timeout=180s >/dev/null ||
+    die "the $name pod never became ready, so its result would prove nothing"
+}
+
+answer() {
+  local name="$1" ns="$2"
+  shift 2
+  kc -n "$ns" exec "metadata-probe-$name" -- curl -s -o /dev/null -m 6 -w '%{http_code}' "$@" 2>/dev/null || true
+}
+
+FAILED=0
+fail() { printf 'FAIL  %s\n' "$*"; FAILED=1; }
+
+for ns in bree-system ate-system bree-sandboxes; do
+  kc -n "$ns" get networkpolicy no-link-local-egress >/dev/null 2>&1 || fail "no-link-local-egress is missing in $ns"
+done
+
+trap cleanup EXIT
+cleanup true
+SANDBOX_NODE='{"nodeSelector":{"bree.dev/pool":"sandbox"},"tolerations":[{"key":"ate.dev/sandboxClass","operator":"Exists"}]}'
+# shellcheck disable=SC2086
+{
+  start $CONTROL app=metadata-probe '{}'
+  start $EXECUTOR bree.dev/cache=probe "$SANDBOX_NODE"
+  start $SANDBOX app=metadata-probe "$SANDBOX_NODE"
+}
+
+while read -r name ns; do
+  reach="$(answer "$name" "$ns" http://connectivitycheck.gstatic.com/generate_204 </dev/null)"
+  code="$(answer "$name" "$ns" -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/id </dev/null)"
+  printf '%-9s internet %s, metadata server %s\n' "$name" "$reach" "$code"
+  [ "$reach" = 204 ] || fail "$name can't reach the internet, so its refusal proves nothing"
+  case "$name $code" in
+    "control 200") ;;
+    control*) fail "the control can't read the metadata server, so the others' refusals prove nothing" ;;
+    *" 000") ;;
+    *) fail "$name got an answer from the metadata server" ;;
+  esac
+done <<<"$CONTROL"$'\n'"$EXECUTOR"$'\n'"$SANDBOX"
+
+[ "$FAILED" = 0 ] || die "executors or workers aren't proven to be kept from the metadata server"
+say "executors and workers are refused the metadata server; the control reads it"
