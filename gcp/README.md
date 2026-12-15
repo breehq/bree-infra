@@ -47,6 +47,8 @@ It's a reference, not the only way.
 - **Quotas.** The evaluation sizing needs 12 vCPUs and 200 GB of SSD and balanced
   disk, and 40 GB more while a node is replaced: a new disk is made before the old
   one goes. A new free-trial project has 12 and 250. The defaults need 40 vCPUs.
+  With one system node, replacing it took an hour with Bree down: the services'
+  disruption budgets keep their one copy until GKE stops waiting and forces it.
 - **Cost.** About $0.85 an hour for the evaluation sizing and $2.35 for the
   defaults, from us-central1 list prices on 2026-12-11, before traffic.
 - **Tools.** `gcloud`, signed in both ways (`gcloud auth login` and
