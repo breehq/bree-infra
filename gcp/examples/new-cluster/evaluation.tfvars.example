@@ -5,7 +5,7 @@ deletion_protection = false
 system_nodes        = { disk_gib = 60 }
 sandbox_nodes = {
   machine_type = "n2-standard-8"
-  disk_gib     = 100
+  disk_gib     = 60
 }
 snapshots = { force_destroy = true }
 database = {

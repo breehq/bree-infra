@@ -44,9 +44,8 @@ It's a reference, not the only way.
 - **A project of its own.** Workload Identity treats the same namespace and service
   account name in every cluster of a project as one identity, and the database
   logins' roles cover every Cloud SQL instance in it.
-- **Quotas.** The evaluation sizing needs 12 vCPUs and 230 GB of SSD and balanced
-  disk, and 50 GB more for each further build cache. A new free-trial project had
-  12 vCPUs and 250 GB. The defaults need 40 vCPUs.
+- **Quotas.** The evaluation sizing needs 12 vCPUs and 240 GB of SSD and balanced
+  disk, which a new free-trial project has (12 and 250). The defaults need 40 vCPUs.
 - **Cost.** About $0.85 an hour for the evaluation sizing and $2.35 for the
   defaults, from us-central1 list prices on 2026-12-11, before traffic.
 - **Tools.** `gcloud`, signed in both ways (`gcloud auth login` and
