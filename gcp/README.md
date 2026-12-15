@@ -55,8 +55,9 @@ It's a reference, not the only way.
 ## Examples
 
 - `examples/new-cluster`: both modules, from an empty project.
-  `evaluation.tfvars.example` sizes it for an evaluation: one zone, small nodes,
-  and a database and snapshots that are deleted with the install.
+  `evaluation.tfvars.example` sizes it for an evaluation: one zone, small nodes
+  replaced without adding one first (a trial's quota has no room), and a database
+  and snapshots that are deleted with the install.
 - `examples/existing-cluster`: `modules/bree` alone, for a cluster you run. Turn
   on the APIs `new-cluster` lists first.
 

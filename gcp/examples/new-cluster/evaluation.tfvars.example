@@ -2,10 +2,11 @@ project_id          = "your-project-id"
 region              = "us-central1"
 zones               = 1
 deletion_protection = false
-system_nodes        = { disk_gib = 60 }
+system_nodes        = { disk_gib = 60, surge = false }
 sandbox_nodes = {
   machine_type = "n2-standard-8"
   disk_gib     = 60
+  surge        = false
 }
 snapshots = { force_destroy = true }
 database = {

@@ -44,16 +44,18 @@ variable "system_nodes" {
     machine_type = optional(string, "e2-standard-4")
     per_zone     = optional(number, 1)
     disk_gib     = optional(number, 100)
+    surge        = optional(bool, true)
   })
   default = {}
 }
 
 variable "sandbox_nodes" {
-  description = "Nodes for sandbox workers, each holding one running agent, and for build executors. Not autoscaled: a node that goes away takes its awake agents with it."
+  description = "Nodes for sandbox workers, each holding one running agent, and for build executors. Not autoscaled: a node that goes away takes its awake agents with it. surge false replaces nodes without adding one first, for a project whose quota has no room for another."
   type = object({
     machine_type = optional(string, "n2-standard-16")
     per_zone     = optional(number, 1)
     disk_gib     = optional(number, 200)
+    surge        = optional(bool, true)
   })
   default = {}
 }
