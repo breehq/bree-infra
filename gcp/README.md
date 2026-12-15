@@ -44,9 +44,13 @@ It's a reference, not the only way.
 - **A project of its own.** Workload Identity treats the same namespace and service
   account name in every cluster of a project as one identity, and the database
   logins' roles cover every Cloud SQL instance in it.
-- **Quotas.** The evaluation sizing needs 12 vCPUs and 230 GB of SSD and balanced
-  disk, and 50 GB more for each further build cache. A new free-trial project had
-  12 vCPUs and 250 GB. The defaults need 40 vCPUs.
+- **Quotas.** The evaluation sizing needs 12 vCPUs and 100 GB of SSD and balanced
+  disk, 50 GB more for each build executor's cache, and 40 GB more for each node
+  being replaced. A new free-trial project had 12 vCPUs and 250 GB: room for two
+  caches, with one node pool changed at a time. The defaults need 40 vCPUs.
+  Replacing the one system node took an hour, with builds and agents down: the
+  drain moved their services off with nowhere to go, and the other services'
+  disruption budgets held it open until GKE forced it.
 - **Cost.** About $0.85 an hour for the evaluation sizing and $2.35 for the
   defaults, from us-central1 list prices on 2026-12-11, before traffic.
 - **Tools.** `gcloud`, signed in both ways (`gcloud auth login` and
@@ -56,8 +60,9 @@ It's a reference, not the only way.
 ## Examples
 
 - `examples/new-cluster`: both modules, from an empty project.
-  `evaluation.tfvars.example` sizes it for an evaluation: one zone, small nodes,
-  and a database and snapshots that are deleted with the install.
+  `evaluation.tfvars.example` sizes it for an evaluation: one zone, small nodes
+  replaced without adding one first (a trial's quota has no room), and a database
+  and snapshots that are deleted with the install.
 - `examples/existing-cluster`: `modules/bree` alone, for a cluster you run. Turn
   on the APIs `new-cluster` lists first.
 
