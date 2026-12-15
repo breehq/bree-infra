@@ -22,12 +22,26 @@ jobs:
         with:
           persist-credentials: false
       - name: Scripts
-        run: shellcheck -x appliance/appliance lib/common.sh substrate/configure aws/install aws/leftovers aws/examples/new-cluster/teardown
+        run: shellcheck -x appliance/appliance lib/common.sh substrate/configure aws/install aws/leftovers aws/examples/new-cluster/teardown gcp/install gcp/check-metadata gcp/leftovers gcp/examples/new-cluster/teardown
       - name: Chart
         run: |
           appliance/appliance tools >/dev/null
           .cache/bin/helm lint charts/bree --set signingPublicKey=x
           .cache/bin/helm template bree charts/bree -n bree-system --set signingPublicKey=x >/dev/null
+          .cache/bin/helm template bree charts/bree -n bree-system --set signingPublicKey=x -f gcp/platform/values.yaml >/dev/null
+      - name: GCP modules
+        env:
+          VERSION: 1.13.11
+          SHA256: a1a6709a90d0e83a8ad8108df9a1aeec7e9d33127670e5a4ccbe244125a79e44
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tofu.tgz" "https://github.com/opentofu/opentofu/releases/download/v${VERSION}/tofu_${VERSION}_linux_amd64.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/tofu.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tofu.tgz" -C "$RUNNER_TEMP" tofu
+          "$RUNNER_TEMP/tofu" fmt -check -recursive gcp
+          for example in new-cluster existing-cluster; do
+            "$RUNNER_TEMP/tofu" -chdir="gcp/examples/$example" init -backend=false -input=false
+            "$RUNNER_TEMP/tofu" -chdir="gcp/examples/$example" validate
+          done
 
   # The appliance from nothing, with every component built from its main branch.
   appliance:

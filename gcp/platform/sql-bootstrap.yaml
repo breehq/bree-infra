@@ -1,0 +1,37 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: bree-sql-bootstrap, namespace: bree-system}
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext: {runAsNonRoot: true, runAsUser: 70, runAsGroup: 70}
+      containers:
+      - name: psql
+        image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+        env:
+        - {name: PGHOST, value: "@SQL_IP@"}
+        - {name: PGUSER, value: postgres}
+        - {name: PGDATABASE, value: postgres}
+        - {name: PGSSLMODE, value: require}
+        - {name: PGCONNECT_TIMEOUT, value: "30"}
+        - name: PGPASSWORD
+          valueFrom: {secretKeyRef: {name: bree-sql-bootstrap, key: password}}
+        command: [psql]
+        args:
+        - -v
+        - "bree_user=@BREE_DB_USER@"
+        - -v
+        - "substrate_user=@SUBSTRATE_DB_USER@"
+        - -f
+        - /sql/sql-bootstrap.sql
+        volumeMounts:
+        - {name: sql, mountPath: /sql, readOnly: true}
+      volumes:
+      - name: sql
+        configMap: {name: bree-sql-bootstrap}

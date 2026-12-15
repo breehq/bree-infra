@@ -1,0 +1,57 @@
+denyLinkLocal: true
+
+ingress:
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: "@INGRESS_NAME@"
+    networking.gke.io/managed-certificates: bree
+    networking.gke.io/v1beta1.FrontendConfig: bree
+  serviceAnnotations:
+    core:
+      cloud.google.com/neg: '{"ingress": true}'
+      cloud.google.com/backend-config: '{"default": "bree-core"}'
+    webhooks:
+      cloud.google.com/neg: '{"ingress": true}'
+      cloud.google.com/backend-config: '{"default": "bree-webhooks"}'
+
+registry:
+  pushPrefix: "@REGISTRY@"
+  pullPrefix: "@REGISTRY@"
+  insecure: false
+  auth: gar
+  scopedRole: "@EXECUTOR_ROLE@"
+
+sandboxes:
+  nodeSelector: {bree.dev/pool: sandbox}
+  tolerations:
+  - {key: ate.dev/sandboxClass, operator: Exists, effect: NoSchedule}
+
+core:
+  serviceAccountAnnotations:
+    iam.gke.io/gcp-service-account: "@CORE_ACCOUNT@"
+  sidecars:
+  - name: cloud-sql-proxy
+    image: "@PROXY_IMAGE@"
+    restartPolicy: Always
+    args: ["@SQL_CONNECTION@"]
+    env:
+    - {name: CSQL_PROXY_AUTO_IAM_AUTHN, value: "true"}
+    - {name: CSQL_PROXY_PRIVATE_IP, value: "true"}
+    - {name: CSQL_PROXY_PORT, value: "5432"}
+    - {name: CSQL_PROXY_HEALTH_CHECK, value: "true"}
+    - {name: CSQL_PROXY_HTTP_ADDRESS, value: 0.0.0.0}
+    - {name: CSQL_PROXY_HTTP_PORT, value: "9801"}
+    - {name: CSQL_PROXY_STRUCTURED_LOGS, value: "true"}
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities: {drop: ["ALL"]}
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+    startupProbe:
+      httpGet: {path: /startup, port: 9801}
+      periodSeconds: 1
+      failureThreshold: 60
+    livenessProbe:
+      httpGet: {path: /liveness, port: 9801}
+      initialDelaySeconds: 10
+      periodSeconds: 10

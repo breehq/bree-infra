@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016
+set -Eeuo pipefail
+
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+trap 'die "line $LINENO: $BASH_COMMAND failed (exit $?)"' ERR
+
+usage() {
+  cat <<'USAGE'
+Lists what's left in Google Cloud of an install after it's destroyed; exits 1
+if anything is.
+  gcp/leftovers NAME PROJECT REGION
+
+NAME is the install's name (the example's `name`, also its cluster's name).
+USAGE
+}
+
+[ $# -eq 3 ] || { usage >&2; exit 2; }
+NAME="$1" PROJECT="$2" REGION="$3"
+FOUND=0
+
+list() { gcloud --project "$PROJECT" --quiet "$@" --format=json || die "can't list: $*"; }
+
+check() {
+  local title="$1" filter="$2" json items
+  shift 2
+  json="$(list "$@")"
+  items="$(jq -r --arg n "$NAME" --argjson addresses "$ADDRESSES" --argjson proxies "$PROXIES" "$filter" <<<"${json:-[]}")"
+  [ -n "$items" ] || return 0
+  printf '\033[1m%s\033[0m\n' "$title"
+  printf '  %s\n' "${items//$'\n'/$'\n'  }"
+  FOUND=1
+}
+
+ADDRESSES="$(list compute addresses list)"
+PROXIES="$(list compute target-https-proxies list)"
+
+on_network='.[] | select((.network // "") | endswith("/networks/" + $n)) | .name'
+of_cluster='.[] | select(.labels["goog-k8s-cluster-name"] == $n) | .name'
+
+check "Clusters" '.[].name | select(. == $n)' container clusters list
+check "Instances" "$of_cluster" compute instances list
+check "Disks" "$of_cluster" compute disks list
+check "Load balancer rules" '.[] | select((.description // "") | contains("\"bree-system/bree\""))
+  | select(.IPAddress as $ip | any($addresses[]; .address == $ip and .name != $n + "-ingress") | not) | .name' compute forwarding-rules list
+check "Managed certificates no load balancer uses" '.[] | select(.name | startswith("mcrt-"))
+  | select(.name as $c | any($proxies[].sslCertificates[]?; endswith("/" + $c)) | not) | .name' compute ssl-certificates list
+check "Network endpoint groups" "$on_network" compute network-endpoint-groups list
+check "Addresses" '.[].name | select(. == $n + "-ingress" or . == $n + "-private-services")' compute addresses list
+check "Networks" '.[].name | select(. == $n)' compute networks list
+check "Databases" '.[].name | select(. == $n + "-pg")' sql instances list
+check "Snapshot buckets" '.[] | select(.labels["bree-install"] == $n) | .name' storage buckets list
+check "Registries" '.[].name | split("/") | last | select(. == $n + "-environments")' artifacts repositories list --location "$REGION"
+check "Service accounts" '.[].email | select(test("^" + $n + "-(nodes|core|substrate|snapshots|executors)@"))' iam service-accounts list
+
+if [ "$FOUND" = 0 ]; then echo "Nothing left of $NAME in $PROJECT."; else exit 1; fi

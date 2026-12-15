@@ -1,0 +1,9 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: no-link-local-egress, namespace: ate-system}
+spec:
+  podSelector: {matchLabels: {app: atenet-egress}}
+  policyTypes: [Egress]
+  egress:
+  - to: [{namespaceSelector: {}}]
+  - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.0.0/16]}}]

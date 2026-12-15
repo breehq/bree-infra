@@ -21,6 +21,8 @@ cloud.
   platform.
 - `appliance/`: the whole install on one machine: k3s in Docker, Agent
   Substrate, CloudNativePG, a registry, and the chart.
+- `aws/` and `gcp/`: the platform on EKS and on GKE, as OpenTofu modules, with a
+  script that installs Substrate and the chart on it. Both are works in progress.
 
 ## The appliance
 
