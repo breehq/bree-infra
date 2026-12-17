@@ -1,15 +1,15 @@
 # What a Bree release is made of. A tag on this repo is a release; every
 # install of it runs exactly these versions.
 bree:
-  version: v0.2.0
-  # Tagged 0.2.0, pinned by digest.
+  version: v0.2.1
+  # Tagged 0.2.1, pinned by digest.
   images:
-    core: ghcr.io/breehq/bree-core@sha256:d19fbc4d611363197e6365d5d449f5901e7064904ce71898b7cad4ca5f38dd20
-    egress: ghcr.io/breehq/bree-egress@sha256:3f49cf42753caa2c1843f7106b244eca2928fd49a712aab065be68cf8931742d
-    builder: ghcr.io/breehq/bree-builder@sha256:d5fdd9891c7646ac351886e3e41c4442ca381ff50f59cbdddfb5e0d794e34953
-    executor: ghcr.io/breehq/bree-executor@sha256:47e02671cb9606656fb6c3da49b5b3b6aa87036d0c7d6b079a6af3bba68d09f3
-    sandbox: ghcr.io/breehq/bree-sandbox@sha256:9abe72a7e047e8cc4dee6552a5e6ccee46937851a5afefc01950a0184537f4e6
-    agent: ghcr.io/breehq/bree-agent@sha256:6e167a692215a78087c6e76643ecd927ddbcc0968bae012c586a9ee18367e817
+    core: ghcr.io/breehq/bree-core@sha256:cfb1a25315d1bb16bd7dd091cc76d28ba2310c43f706956d6aca2794d1c7f1d6
+    egress: ghcr.io/breehq/bree-egress@sha256:036b9c41e5737ed4d4cde398daed69f5d8c9c00b1eba8392fa12996021f3da55
+    builder: ghcr.io/breehq/bree-builder@sha256:1b49ff84dee83bbc451d4fc6ba7f2f86efa232bd2c3b07f4380f5edefce09263
+    executor: ghcr.io/breehq/bree-executor@sha256:25cf21cc661e8d143d55561eb75c663b9af8b62ac3639697dd0fcb2e71239c9b
+    sandbox: ghcr.io/breehq/bree-sandbox@sha256:2604b9a9255fc5f0761e044e44fc02dfaeb5a8adb10a69768e6338b70ffe2d22
+    agent: ghcr.io/breehq/bree-agent@sha256:0f3fedfe76f32eb00056b30d77e6ee56f1c3e087071e1173ab5a5a18485c5d10
 substrate:
   version: v1.0.0
   images: ghcr.io/agent-substrate/substrate
