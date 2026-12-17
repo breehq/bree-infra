@@ -9,10 +9,6 @@ It's a reference, not the only way.
 > teardown of a half-made install. Not yet run on it: an environment build, a
 > task that suspends and wakes, and the teardown of a full install. An earlier
 > layout did the first two on 2026-12-11, with Bree v0.1.1.
->
-> **It needs a builder with `--registry-auth=gar`, which v0.2.0 doesn't have:**
-> Helm would wait 20 minutes for that one and fail. Until a release does, name a
-> builder in `BREE_IMAGES_FILE`.
 
 ## Modules
 
@@ -97,10 +93,8 @@ continues from step 2, with the setup code from:
 ```
 kubectl --kubeconfig ../../../.cache/kubeconfig-bree -n bree-system \
   exec deploy/bree-core -c core -- /app/bin/bree eval \
-  'Application.ensure_all_started(:tzdata); Bree.Release.setup_code()'
+  Bree.Release.setup_code
 ```
-
-On Bree v0.2.0 `Bree.Release.setup_code` alone fails with `time_zone_not_found`.
 
 **Back up the Secret `bree-system/bree-install-key`.** It wraps every organization's
 data keys, and losing it loses their secrets.
