@@ -105,6 +105,11 @@ resource "google_container_node_pool" "system" {
   node_locations = local.zones
   node_count     = var.system_nodes.per_zone
 
+  upgrade_settings {
+    max_surge       = var.system_nodes.surge ? 1 : 0
+    max_unavailable = var.system_nodes.surge ? 0 : 1
+  }
+
   node_config {
     machine_type    = var.system_nodes.machine_type
     image_type      = "COS_CONTAINERD"
@@ -131,6 +136,11 @@ resource "google_container_node_pool" "sandbox" {
   cluster        = google_container_cluster.main.id
   node_locations = local.zones
   node_count     = var.sandbox_nodes.per_zone
+
+  upgrade_settings {
+    max_surge       = var.sandbox_nodes.surge ? 1 : 0
+    max_unavailable = var.sandbox_nodes.surge ? 0 : 1
+  }
 
   node_config {
     machine_type    = var.sandbox_nodes.machine_type
